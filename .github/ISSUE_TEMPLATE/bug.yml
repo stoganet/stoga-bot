@@ -1,0 +1,33 @@
+name: Bug
+description: The bot or one of its tools is broken or behaving incorrectly.
+labels: [bug]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences. What is broken?
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Tool name
+      description: The tool involved, if known.
+  - type: input
+    id: version
+    attributes:
+      label: stoga-bot version
+      description: Output of `stoga-bot -version` or the image SHA.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Expected behavior
+      description: How do we know it's fixed? Bullet list.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Logs and bot replies. Redact tokens, chat or user IDs, phone numbers, hostnames and personal data.

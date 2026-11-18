@@ -1,0 +1,31 @@
+# stoga-bot
+
+Chat bot for Stoganet users. Users ask in plain language; the bot uses the Claude API with tool use to act on Stoganet services on their behalf. Tools run in-process; there is no MCP server.
+
+## Layout
+
+- `cmd/stoga-bot/` wiring only (`main.go`).
+- `internal/` all other code.
+
+## Commands
+
+- `make test`
+- `make lint`
+- `make build`
+- `make vuln`
+
+## Rules
+
+- `gofmt`, `go vet` and `golangci-lint` must be clean.
+- Wrap errors with context (`fmt.Errorf("...: %w", err)`). `ctx context.Context` is the first parameter of anything doing I/O.
+- Stdlib first; no new dependency without a reason.
+- The repo is public. No secrets, sops files, chat or user IDs, phone numbers, internal hostnames or IPs, or real user data, in code, tests, fixtures or examples. Config comes from environment variables only; `.env.example` holds placeholders.
+- Never log or return tokens or API keys in logs, errors, tool output or chat replies.
+- Safety is enforced in code, never in the prompt. Assume the model can be talked into calling any tool it is given.
+- The allowlist is checked before any model call. Unknown senders get no reply and cost no tokens.
+- The acting user comes from the chat update, never from model tool arguments.
+- A tool that changes state returns a proposal; it runs only after the user confirms in the chat UI, checked in code.
+- No tool deletes anything, changes app settings, or touches the filesystem. Where a service has its own per-user limits or approval (e.g. Jellyseerr for media requests), tools go through it.
+- Tool output structs are separate from API structs and trimmed for the model.
+- Every tool has tests: output mapping, the confirmation gate for writes, and a check that no secret appears in output or logs.
+- Conventional commits (`feat:`, `fix:`, `chore:`, ...).

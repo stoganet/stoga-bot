@@ -1,0 +1,12 @@
+/stoga-bot
+/dist/
+.env*
+!.env.example
+coverage.out
+*.test
+.idea/
+.vscode/
+.DS_Store
+.claude/settings.local.json
+docs/
+graphify-out/
