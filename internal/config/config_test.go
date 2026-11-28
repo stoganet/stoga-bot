@@ -42,7 +42,7 @@ func TestLoad(t *testing.T) {
 		{name: "user ID without server", env: with("MATRIX_USER_ID", "@bot"), wantErr: "MATRIX_USER_ID"},
 		{name: "user ID with trailing space", env: with("MATRIX_USER_ID", "@bot:example.org "), wantErr: "MATRIX_USER_ID"},
 		{name: "user ID with space", env: with("MATRIX_USER_ID", "@b ot:example.org"), wantErr: "MATRIX_USER_ID"},
-		{name: "user ID with port", env: with("MATRIX_USER_ID", "@bot:example.org:8448")},
+		{name: "user ID with port", env: with("MATRIX_USER_ID", "@bot:example.org:8448", "MATRIX_ADMIN_USER_ID", "@admin:example.org:8448")},
 		{name: "user ID with trailing colon", env: with("MATRIX_USER_ID", "@bot:example.org:"), wantErr: "MATRIX_USER_ID"},
 		{name: "user ID with only colons", env: with("MATRIX_USER_ID", "@bot::::"), wantErr: "MATRIX_USER_ID"},
 		{name: "user ID too long", env: with("MATRIX_USER_ID", "@"+strings.Repeat("a", 250)+":example.org"), wantErr: "MATRIX_USER_ID"},
@@ -54,6 +54,7 @@ func TestLoad(t *testing.T) {
 		{name: "invalid admin", env: with("MATRIX_ADMIN_USER_ID", "admin"), wantErr: "MATRIX_ADMIN_USER_ID"},
 		{name: "admin with uppercase", env: with("MATRIX_ADMIN_USER_ID", "@Admin:example.org"), wantErr: "MATRIX_ADMIN_USER_ID"},
 		{name: "password in admin", env: with("MATRIX_ADMIN_USER_ID", sentinelPassword), wantErr: "MATRIX_ADMIN_USER_ID"},
+		{name: "admin on another server", env: with("MATRIX_ADMIN_USER_ID", "@admin:other.example.org"), wantErr: "MATRIX_ADMIN_USER_ID"},
 		{name: "admin is the bot", env: with("MATRIX_ADMIN_USER_ID", "@bot:example.org"), wantErr: "MATRIX_ADMIN_USER_ID"},
 		{name: "missing pickle key", env: without("MATRIX_PICKLE_KEY"), wantErr: "MATRIX_PICKLE_KEY"},
 		{name: "empty pickle key", env: with("MATRIX_PICKLE_KEY", ""), wantErr: "MATRIX_PICKLE_KEY"},
@@ -114,9 +115,11 @@ func TestLoadDataDir(t *testing.T) {
 	}
 }
 
-func with(key, value string) map[string]string {
+func with(kv ...string) map[string]string {
 	env := maps.Clone(validEnv)
-	env[key] = value
+	for i := 0; i+1 < len(kv); i += 2 {
+		env[kv[i]] = kv[i+1]
+	}
 	return env
 }
 

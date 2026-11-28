@@ -37,6 +37,10 @@ func Load(environ map[string]string) (Config, error) {
 	if cfg.AdminUserID == cfg.UserID {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must not be the bot itself")
 	}
+	// The bot serves only users on its own server and the join cutoff also relies on one server clock.
+	if cfg.AdminUserID.Homeserver() != cfg.UserID.Homeserver() {
+		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must be on the same server as MATRIX_USER_ID")
+	}
 	return cfg, nil
 }
 

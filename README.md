@@ -23,6 +23,6 @@ All configuration comes from environment variables. Nothing secret is stored in 
 | `MATRIX_HOMESERVER_URL` | Homeserver the bot logs in to, such as `https://matrix.example.org` |
 | `MATRIX_USER_ID` | The bot's Matrix user ID |
 | `MATRIX_PASSWORD` | The bot's password |
-| `MATRIX_ADMIN_USER_ID` | The one user the bot answers |
+| `MATRIX_ADMIN_USER_ID` | The one user the bot answers, on the same server as the bot |
 | `MATRIX_PICKLE_KEY` | Secret that encrypts the bot's keys in its database |
 | `DATA_DIR` | Directory for the bot's database, `/data` by default |
