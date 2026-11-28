@@ -158,6 +158,9 @@ func ensureCrossSigning(ctx context.Context, mach *crypto.OlmMachine, password, 
 	}
 	keyID, keyData, err := mach.SSSS.GetDefaultKeyData(ctx)
 	switch {
+	case errors.Is(err, ssss.ErrNoDefaultKeyID) && hasKeys:
+		// New keys would replace the account's identity and void everyone's trust in it.
+		return errors.New("account has cross-signing keys but no secret storage; reset cross-signing by hand")
 	case errors.Is(err, ssss.ErrNoDefaultKeyID):
 		if _, _, err := mach.GenerateAndUploadCrossSigningKeysWithPassword(ctx, password, passphrase); err != nil {
 			return fmt.Errorf("create keys: %w", err)
