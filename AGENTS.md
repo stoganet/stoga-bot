@@ -19,7 +19,7 @@ Chat bot for Stoganet users. Users ask in plain language; the bot uses the Claud
 - `gofmt`, `go vet` and `golangci-lint` must be clean.
 - Wrap errors with context (`fmt.Errorf("...: %w", err)`). `ctx context.Context` is the first parameter of anything doing I/O.
 - Stdlib first; no new dependency without a reason.
-- The repo is public. No secrets, sops files, chat or user IDs, phone numbers, internal hostnames or IPs, or real user data, in code, tests, fixtures or examples. Config comes from environment variables only; `.env.example` holds placeholders.
+- The repo is public. No secrets, sops files, chat or user IDs, phone numbers, internal hostnames or IPs, or real user data, in code, tests, fixtures or examples. Config comes from environment variables only, listed in the README.
 - Never log or return tokens or API keys in logs, errors, tool output or chat replies.
 - Safety is enforced in code, never in the prompt. Assume the model can be talked into calling any tool it is given.
 - The allowlist is checked before any model call. Unknown senders get no reply and cost no tokens.

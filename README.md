@@ -4,10 +4,6 @@ Chat bot for Stoganet users. Users ask in plain language; the bot uses the Claud
 
 Licensed under [MIT](./LICENSE).
 
-## Status
-
-Scaffold. No tools yet.
-
 ## Development
 
 ```sh
