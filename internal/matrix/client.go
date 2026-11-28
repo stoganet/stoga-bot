@@ -88,6 +88,10 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 		_ = helper.Close() // The setup error matters more than a close error.
 		return nil, fmt.Errorf("init crypto: %w", err)
 	}
+	if cli.UserID != cfg.UserID {
+		_ = helper.Close() // The setup error matters more than a close error.
+		return nil, fmt.Errorf("logged in as %s, not %s", cli.UserID, cfg.UserID)
+	}
 	cli.Crypto = helper
 
 	d := &dispatcher{cli: cli, h: h, log: log, joined: map[id.RoomID]time.Time{}}
