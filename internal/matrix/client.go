@@ -129,7 +129,7 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 			Sender:    evt.Sender,
 			Sent:      time.UnixMilli(evt.Timestamp),
 			Encrypted: evt.Mautrix.EventSource&event.SourceDecrypted != 0,
-			Verified:  evt.Mautrix.TrustState >= id.TrustStateCrossSignedTOFU,
+			Verified:  !evt.Mautrix.ForwardedKeys && evt.Mautrix.TrustState >= id.TrustStateCrossSignedTOFU,
 		})
 	})
 
