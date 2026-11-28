@@ -10,10 +10,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/rs/zerolog"
 
+	"github.com/stoganet/stoga-bot/internal/access"
+	"github.com/stoganet/stoga-bot/internal/bot"
 	"github.com/stoganet/stoga-bot/internal/config"
 	"github.com/stoganet/stoga-bot/internal/matrix"
 )
@@ -61,7 +64,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		Password:      cfg.Password,
 		PickleKey:     cfg.PickleKey,
 		DBPath:        filepath.Join(cfg.DataDir, "stoga-bot.db"),
-	}, logHandler{log: log}, log)
+	}, bot.New(access.New(cfg.AdminUserID), time.Now()), log)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -78,16 +81,4 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		return fmt.Errorf("sync: %w", err)
 	}
 	return nil
-}
-
-type logHandler struct {
-	log zerolog.Logger
-}
-
-func (h logHandler) HandleInvite(_ context.Context, inv matrix.Invite) {
-	h.log.Info().Stringer("room_id", inv.RoomID).Stringer("inviter", inv.Inviter).Msg("invite received")
-}
-
-func (h logHandler) HandleMessage(_ context.Context, msg matrix.Message) {
-	h.log.Info().Stringer("room_id", msg.RoomID).Stringer("event_id", msg.EventID).Stringer("sender", msg.Sender).Msg("message received")
 }

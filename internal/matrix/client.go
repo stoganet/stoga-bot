@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -39,9 +40,10 @@ type Invite struct {
 	Inviter id.UserID
 }
 
+// Handler methods can run concurrently: late-decrypted messages arrive outside the sync loop.
 type Handler interface {
-	HandleInvite(ctx context.Context, inv Invite)
-	HandleMessage(ctx context.Context, msg Message)
+	HandleInvite(ctx context.Context, inv Invite) bool
+	HandleMessage(ctx context.Context, msg Message) string
 }
 
 type Client struct {
@@ -55,6 +57,7 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 		return nil, fmt.Errorf("create client: %w", err)
 	}
 	cli.Log = log
+	cli.DefaultHTTPRetries = 3
 	syncer, ok := cli.Syncer.(*mautrix.DefaultSyncer)
 	if !ok {
 		return nil, errors.New("client has no default syncer")
@@ -87,18 +90,21 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 	}
 	cli.Crypto = helper
 
+	d := &dispatcher{cli: cli, h: h, log: log, joined: map[id.RoomID]time.Time{}}
 	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
 		if evt.Mautrix.EventSource&event.SourceInvite == 0 || evt.GetStateKey() != cli.UserID.String() ||
 			evt.Content.AsMember().Membership != event.MembershipInvite {
 			return
 		}
-		h.HandleInvite(ctx, Invite{RoomID: evt.RoomID, Inviter: evt.Sender})
+		d.invite(ctx, Invite{RoomID: evt.RoomID, Inviter: evt.Sender})
 	})
 	syncer.OnEventType(event.EventMessage, func(ctx context.Context, evt *event.Event) {
-		if evt.Mautrix.EventSource&event.SourceLeave != 0 {
+		content := evt.Content.AsMessage()
+		if evt.Mautrix.EventSource&event.SourceLeave != 0 || evt.Sender == cli.UserID ||
+			content.MsgType != event.MsgText || content.RelatesTo.GetReplaceID() != "" {
 			return
 		}
-		h.HandleMessage(ctx, Message{
+		d.message(ctx, Message{
 			RoomID:  evt.RoomID,
 			EventID: evt.ID,
 			Sender:  evt.Sender,
@@ -119,4 +125,55 @@ func (c *Client) Run(ctx context.Context) error {
 
 func (c *Client) Close() error {
 	return c.crypto.Close()
+}
+
+type dispatcher struct {
+	cli *mautrix.Client
+	h   Handler
+	log zerolog.Logger
+
+	mu sync.Mutex
+	// joined holds when the bot joined each room this run, so the room's backlog is skipped.
+	joined map[id.RoomID]time.Time
+}
+
+func (d *dispatcher) invite(ctx context.Context, inv Invite) {
+	l := d.log.With().Stringer("room_id", inv.RoomID).Stringer("inviter", inv.Inviter).Logger()
+	if !d.h.HandleInvite(ctx, inv) {
+		if _, err := d.cli.LeaveRoom(ctx, inv.RoomID); err != nil {
+			l.Error().Err(err).Msg("failed to reject invite")
+			return
+		}
+		l.Info().Msg("invite rejected")
+		return
+	}
+	d.mu.Lock()
+	d.joined[inv.RoomID] = time.Now()
+	d.mu.Unlock()
+	if _, err := d.cli.JoinRoomByID(ctx, inv.RoomID); err != nil {
+		l.Error().Err(err).Msg("failed to join room")
+		return
+	}
+	l.Info().Msg("joined room")
+}
+
+func (d *dispatcher) message(ctx context.Context, msg Message) {
+	l := d.log.With().Stringer("room_id", msg.RoomID).Stringer("event_id", msg.EventID).Stringer("sender", msg.Sender).Logger()
+	d.mu.Lock()
+	joinedAt, ok := d.joined[msg.RoomID]
+	d.mu.Unlock()
+	if ok && msg.Sent.Before(joinedAt) {
+		l.Info().Msg("message from before joining ignored")
+		return
+	}
+	reply := d.h.HandleMessage(ctx, msg)
+	if reply == "" {
+		l.Info().Msg("message ignored")
+		return
+	}
+	if _, err := d.cli.SendNotice(ctx, msg.RoomID, reply); err != nil {
+		l.Error().Err(err).Msg("failed to send reply")
+		return
+	}
+	l.Info().Msg("replied")
 }
