@@ -14,7 +14,7 @@ import (
 
 	"github.com/caarlos0/env/v11"
 
-	"github.com/Stoganet/stoga-bot/internal/config"
+	"github.com/stoganet/stoga-bot/internal/config"
 )
 
 // version is set at build time via -ldflags "-X main.version=...".

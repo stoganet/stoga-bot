@@ -1,4 +1,4 @@
-module github.com/Stoganet/stoga-bot
+module github.com/stoganet/stoga-bot
 
 go 1.27
 

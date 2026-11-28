@@ -71,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${INFRA_DISPATCH_TOKEN:-}" ]; then
-            echo "::error::INFRA_DISPATCH_TOKEN not set — needs contents:write on Stoganet/infra"
+            echo "::error::INFRA_DISPATCH_TOKEN not set — needs contents:write on stoganet/infra"
             exit 1
           fi
 
