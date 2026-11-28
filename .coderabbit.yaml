@@ -9,7 +9,7 @@ reviews:
     enabled: true
     drafts: false
     ignore_usernames:
-      - "dependabot[bot]"
+      - "renovate[bot]"
   path_filters:
     - "!go.sum"
   tools:
