@@ -11,12 +11,13 @@ import (
 )
 
 type Config struct {
-	HomeserverURL string    `env:"MATRIX_HOMESERVER_URL,required,notEmpty"`
-	UserID        id.UserID `env:"MATRIX_USER_ID,required,notEmpty"`
-	Password      string    `env:"MATRIX_PASSWORD,required,notEmpty"`
-	AdminUserID   id.UserID `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
-	PickleKey     string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
-	DataDir       string    `env:"DATA_DIR" envDefault:"/data"`
+	HomeserverURL      string    `env:"MATRIX_HOMESERVER_URL,required,notEmpty"`
+	UserID             id.UserID `env:"MATRIX_USER_ID,required,notEmpty"`
+	Password           string    `env:"MATRIX_PASSWORD,required,notEmpty"`
+	AdminUserID        id.UserID `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
+	PickleKey          string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
+	RecoveryPassphrase string    `env:"MATRIX_RECOVERY_PASSPHRASE,required,notEmpty"`
+	DataDir            string    `env:"DATA_DIR" envDefault:"/data"`
 }
 
 func Load(environ map[string]string) (Config, error) {

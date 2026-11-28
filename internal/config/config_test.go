@@ -9,14 +9,16 @@ import (
 const (
 	sentinelPassword  = "SENTINEL-password"
 	sentinelPickleKey = "SENTINEL-pickle-key"
+	sentinelRecovery  = "SENTINEL-recovery-passphrase"
 )
 
 var validEnv = map[string]string{
-	"MATRIX_HOMESERVER_URL": "https://matrix.example.org",
-	"MATRIX_USER_ID":        "@bot:example.org",
-	"MATRIX_PASSWORD":       sentinelPassword,
-	"MATRIX_ADMIN_USER_ID":  "@admin:example.org",
-	"MATRIX_PICKLE_KEY":     sentinelPickleKey,
+	"MATRIX_HOMESERVER_URL":      "https://matrix.example.org",
+	"MATRIX_USER_ID":             "@bot:example.org",
+	"MATRIX_PASSWORD":            sentinelPassword,
+	"MATRIX_ADMIN_USER_ID":       "@admin:example.org",
+	"MATRIX_PICKLE_KEY":          sentinelPickleKey,
+	"MATRIX_RECOVERY_PASSPHRASE": sentinelRecovery,
 }
 
 func TestLoad(t *testing.T) {
@@ -58,6 +60,8 @@ func TestLoad(t *testing.T) {
 		{name: "admin is the bot", env: with("MATRIX_ADMIN_USER_ID", "@bot:example.org"), wantErr: "MATRIX_ADMIN_USER_ID"},
 		{name: "missing pickle key", env: without("MATRIX_PICKLE_KEY"), wantErr: "MATRIX_PICKLE_KEY"},
 		{name: "empty pickle key", env: with("MATRIX_PICKLE_KEY", ""), wantErr: "MATRIX_PICKLE_KEY"},
+		{name: "missing recovery passphrase", env: without("MATRIX_RECOVERY_PASSPHRASE"), wantErr: "MATRIX_RECOVERY_PASSPHRASE"},
+		{name: "empty recovery passphrase", env: with("MATRIX_RECOVERY_PASSPHRASE", ""), wantErr: "MATRIX_RECOVERY_PASSPHRASE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -69,7 +73,7 @@ func TestLoad(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 				}
-				for _, secret := range []string{sentinelPassword, sentinelPickleKey} {
+				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery} {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("Load() error leaks %q", secret)
 					}
@@ -83,7 +87,8 @@ func TestLoad(t *testing.T) {
 				string(got.UserID) != tt.env["MATRIX_USER_ID"] ||
 				got.Password != tt.env["MATRIX_PASSWORD"] ||
 				string(got.AdminUserID) != tt.env["MATRIX_ADMIN_USER_ID"] ||
-				got.PickleKey != tt.env["MATRIX_PICKLE_KEY"] {
+				got.PickleKey != tt.env["MATRIX_PICKLE_KEY"] ||
+				got.RecoveryPassphrase != tt.env["MATRIX_RECOVERY_PASSPHRASE"] {
 				t.Errorf("Load() = {%s %s %s}, want the values from the env", got.HomeserverURL, got.UserID, got.AdminUserID)
 			}
 		})
