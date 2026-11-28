@@ -3,20 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"strings"
 	"testing"
 )
 
-const (
-	sentinelAPIKey   = "sk-ant-SENTINEL"
-	sentinelBotToken = "123456:SENTINEL"
-	sentinelUserID   = "987654321"
-)
+const sentinelPassword = "SENTINEL-password"
 
 var validEnv = map[string]string{
-	"ANTHROPIC_API_KEY":         sentinelAPIKey,
-	"TELEGRAM_BOT_TOKEN":        sentinelBotToken,
-	"TELEGRAM_ALLOWED_USER_IDS": sentinelUserID,
+	"MATRIX_HOMESERVER_URL": "https://matrix.example.org",
+	"MATRIX_USER_ID":        "@bot:example.org",
+	"MATRIX_PASSWORD":       sentinelPassword,
+	"MATRIX_ADMIN_USER_ID":  "@admin:example.org",
 }
 
 func TestRun(t *testing.T) {
@@ -33,8 +31,10 @@ func TestRun(t *testing.T) {
 		{name: "help", args: []string{"-h"}, wantStderr: "-version"},
 		{name: "unknown flag", args: []string{"-nope"}, wantErr: "parse flags"},
 		{name: "invalid config", env: map[string]string{}, wantErr: "load config"},
+		{name: "invalid config keeps the password out", env: withEnv("MATRIX_USER_ID", sentinelPassword), wantErr: "load config"},
+		{name: "invalid homeserver keeps the password out", env: withEnv("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@host:bad"), wantErr: "load config"},
 		{name: "stops on cancel", env: validEnv, wantStderr: "shutting down"},
-		{name: "logs model and user count", env: validEnv, wantStderr: "model=claude-haiku-5-5 allowed_users=1"},
+		{name: "logs the bot user", env: validEnv, wantStderr: "user_id=@bot:example.org"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,11 +57,18 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(stderr.String(), tt.wantStderr) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
-			for _, secret := range []string{sentinelAPIKey, sentinelBotToken, sentinelUserID} {
-				if strings.Contains(stderr.String(), secret) {
-					t.Errorf("stderr leaks %q", secret)
-				}
+			if strings.Contains(stderr.String(), sentinelPassword) {
+				t.Errorf("stderr leaks the password")
+			}
+			if err != nil && strings.Contains(err.Error(), sentinelPassword) {
+				t.Errorf("run() error leaks the password")
 			}
 		})
 	}
+}
+
+func withEnv(key, value string) map[string]string {
+	env := maps.Clone(validEnv)
+	env[key] = value
+	return env
 }
