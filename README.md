@@ -17,3 +17,10 @@ make tidy     # go mod tidy
 ## Configuration
 
 All configuration comes from environment variables. Nothing secret is stored in this repository.
+
+| Variable | Meaning |
+| --- | --- |
+| `MATRIX_HOMESERVER_URL` | Homeserver the bot logs in to, such as `https://matrix.example.org` |
+| `MATRIX_USER_ID` | The bot's Matrix user ID |
+| `MATRIX_PASSWORD` | The bot's password |
+| `MATRIX_ADMIN_USER_ID` | The one user the bot answers |

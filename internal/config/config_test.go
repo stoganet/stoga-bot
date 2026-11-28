@@ -2,20 +2,17 @@ package config
 
 import (
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 )
 
-const (
-	sentinelAPIKey   = "sk-ant-SENTINEL"
-	sentinelBotToken = "123456:SENTINEL"
-)
+const sentinelPassword = "SENTINEL-password"
 
 var validEnv = map[string]string{
-	"ANTHROPIC_API_KEY":         sentinelAPIKey,
-	"TELEGRAM_BOT_TOKEN":        sentinelBotToken,
-	"TELEGRAM_ALLOWED_USER_IDS": "1001,2002",
+	"MATRIX_HOMESERVER_URL": "https://matrix.example.org",
+	"MATRIX_USER_ID":        "@bot:example.org",
+	"MATRIX_PASSWORD":       sentinelPassword,
+	"MATRIX_ADMIN_USER_ID":  "@admin:example.org",
 }
 
 func TestLoad(t *testing.T) {
@@ -23,34 +20,35 @@ func TestLoad(t *testing.T) {
 	tests := []struct {
 		name    string
 		env     map[string]string
-		want    Config
 		wantErr string
 	}{
-		{
-			name: "defaults model",
-			env:  validEnv,
-			want: Config{
-				AnthropicAPIKey:  sentinelAPIKey,
-				AnthropicModel:   "claude-haiku-5-5",
-				TelegramBotToken: sentinelBotToken,
-				AllowedUserIDs:   []int64{1001, 2002},
-			},
-		},
-		{
-			name: "overrides model",
-			env:  with("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
-			want: Config{
-				AnthropicAPIKey:  sentinelAPIKey,
-				AnthropicModel:   "claude-sonnet-5-5",
-				TelegramBotToken: sentinelBotToken,
-				AllowedUserIDs:   []int64{1001, 2002},
-			},
-		},
-		{name: "missing api key", env: without("ANTHROPIC_API_KEY"), wantErr: "ANTHROPIC_API_KEY"},
-		{name: "empty api key", env: with("ANTHROPIC_API_KEY", ""), wantErr: "ANTHROPIC_API_KEY"},
-		{name: "missing bot token", env: without("TELEGRAM_BOT_TOKEN"), wantErr: "TELEGRAM_BOT_TOKEN"},
-		{name: "missing user IDs", env: without("TELEGRAM_ALLOWED_USER_IDS"), wantErr: "TELEGRAM_ALLOWED_USER_IDS"},
-		{name: "non-numeric user ID", env: with("TELEGRAM_ALLOWED_USER_IDS", "1001,abc"), wantErr: "AllowedUserIDs"},
+		{name: "valid", env: validEnv},
+		{name: "http homeserver", env: with("MATRIX_HOMESERVER_URL", "http://synapse:8008")},
+		{name: "homeserver with path", env: with("MATRIX_HOMESERVER_URL", "https://example.org/matrix/")},
+		{name: "missing homeserver", env: without("MATRIX_HOMESERVER_URL"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "homeserver without scheme", env: with("MATRIX_HOMESERVER_URL", "matrix.example.org"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "homeserver with other scheme", env: with("MATRIX_HOMESERVER_URL", "ftp://matrix.example.org"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "homeserver with credentials", env: with("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@matrix.example.org"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "homeserver without hostname", env: with("MATRIX_HOMESERVER_URL", "https://:8008"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "unparsable homeserver", env: with("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@host:bad"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "missing user ID", env: without("MATRIX_USER_ID"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID without sigil", env: with("MATRIX_USER_ID", "bot:example.org"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID without server", env: with("MATRIX_USER_ID", "@bot"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID with trailing space", env: with("MATRIX_USER_ID", "@bot:example.org "), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID with space", env: with("MATRIX_USER_ID", "@b ot:example.org"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID with port", env: with("MATRIX_USER_ID", "@bot:example.org:8448")},
+		{name: "user ID with trailing colon", env: with("MATRIX_USER_ID", "@bot:example.org:"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID with only colons", env: with("MATRIX_USER_ID", "@bot::::"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID too long", env: with("MATRIX_USER_ID", "@"+strings.Repeat("a", 250)+":example.org"), wantErr: "MATRIX_USER_ID"},
+		{name: "user ID with uppercase", env: with("MATRIX_USER_ID", "@Bot:example.org"), wantErr: "MATRIX_USER_ID"},
+		{name: "password in user ID", env: with("MATRIX_USER_ID", sentinelPassword), wantErr: "MATRIX_USER_ID"},
+		{name: "missing password", env: without("MATRIX_PASSWORD"), wantErr: "MATRIX_PASSWORD"},
+		{name: "empty password", env: with("MATRIX_PASSWORD", ""), wantErr: "MATRIX_PASSWORD"},
+		{name: "missing admin", env: without("MATRIX_ADMIN_USER_ID"), wantErr: "MATRIX_ADMIN_USER_ID"},
+		{name: "invalid admin", env: with("MATRIX_ADMIN_USER_ID", "admin"), wantErr: "MATRIX_ADMIN_USER_ID"},
+		{name: "admin with uppercase", env: with("MATRIX_ADMIN_USER_ID", "@Admin:example.org"), wantErr: "MATRIX_ADMIN_USER_ID"},
+		{name: "password in admin", env: with("MATRIX_ADMIN_USER_ID", sentinelPassword), wantErr: "MATRIX_ADMIN_USER_ID"},
+		{name: "admin is the bot", env: with("MATRIX_ADMIN_USER_ID", "@bot:example.org"), wantErr: "MATRIX_ADMIN_USER_ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,21 +60,19 @@ func TestLoad(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 				}
-				for _, secret := range []string{sentinelAPIKey, sentinelBotToken} {
-					if strings.Contains(err.Error(), secret) {
-						t.Errorf("Load() error leaks %q", secret)
-					}
+				if strings.Contains(err.Error(), sentinelPassword) {
+					t.Errorf("Load() error leaks the password")
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
-			if got.AnthropicAPIKey != tt.want.AnthropicAPIKey ||
-				got.AnthropicModel != tt.want.AnthropicModel ||
-				got.TelegramBotToken != tt.want.TelegramBotToken ||
-				!slices.Equal(got.AllowedUserIDs, tt.want.AllowedUserIDs) {
-				t.Errorf("Load() = %+v, want %+v", got, tt.want)
+			if got.HomeserverURL != tt.env["MATRIX_HOMESERVER_URL"] ||
+				string(got.UserID) != tt.env["MATRIX_USER_ID"] ||
+				got.Password != tt.env["MATRIX_PASSWORD"] ||
+				string(got.AdminUserID) != tt.env["MATRIX_ADMIN_USER_ID"] {
+				t.Errorf("Load() = {%s %s %s}, want the values from the env", got.HomeserverURL, got.UserID, got.AdminUserID)
 			}
 		})
 	}

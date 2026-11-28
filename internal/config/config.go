@@ -1,17 +1,38 @@
-// Package config loads the bot configuration from the environment.
 package config
 
-import "github.com/caarlos0/env/v11"
+import (
+	"errors"
+	"fmt"
+	"net/url"
 
-// Config holds the bot configuration.
+	"github.com/caarlos0/env/v11"
+	"maunium.net/go/mautrix/id"
+)
+
 type Config struct {
-	AnthropicAPIKey  string  `env:"ANTHROPIC_API_KEY,required,notEmpty"`
-	AnthropicModel   string  `env:"ANTHROPIC_MODEL" envDefault:"claude-haiku-5-5"`
-	TelegramBotToken string  `env:"TELEGRAM_BOT_TOKEN,required,notEmpty"`
-	AllowedUserIDs   []int64 `env:"TELEGRAM_ALLOWED_USER_IDS,required,notEmpty"`
+	HomeserverURL string    `env:"MATRIX_HOMESERVER_URL,required,notEmpty"`
+	UserID        id.UserID `env:"MATRIX_USER_ID,required,notEmpty"`
+	Password      string    `env:"MATRIX_PASSWORD,required,notEmpty"`
+	AdminUserID   id.UserID `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
 }
 
-// Load reads the configuration from environ.
 func Load(environ map[string]string) (Config, error) {
-	return env.ParseAsWithOptions[Config](env.Options{Environment: environ})
+	cfg, err := env.ParseAsWithOptions[Config](env.Options{Environment: environ})
+	if err != nil {
+		return Config{}, fmt.Errorf("parse environment: %w", err)
+	}
+	if u, err := url.Parse(cfg.HomeserverURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return Config{}, errors.New("MATRIX_HOMESERVER_URL must be an http or https URL without credentials")
+	}
+	// The library's errors quote the value, so they are not wrapped.
+	if _, _, err := cfg.UserID.ParseAndValidateStrict(); err != nil {
+		return Config{}, errors.New("MATRIX_USER_ID is not a valid Matrix user ID")
+	}
+	if _, _, err := cfg.AdminUserID.ParseAndValidateStrict(); err != nil {
+		return Config{}, errors.New("MATRIX_ADMIN_USER_ID is not a valid Matrix user ID")
+	}
+	if cfg.AdminUserID == cfg.UserID {
+		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must not be the bot itself")
+	}
+	return cfg, nil
 }
