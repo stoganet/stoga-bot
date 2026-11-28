@@ -105,7 +105,7 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 		return nil, fmt.Errorf("cross-signing: %w", err)
 	}
 
-	d := &dispatcher{cli: cli, h: h, log: log, joined: map[id.RoomID]time.Time{}}
+	d := &dispatcher{cli: cli, store: mach.CryptoStore, h: h, log: log, joined: map[id.RoomID]time.Time{}}
 	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
 		if evt.GetStateKey() != cli.UserID.String() {
 			return
@@ -188,9 +188,10 @@ func ensureCrossSigning(ctx context.Context, mach *crypto.OlmMachine, password, 
 }
 
 type dispatcher struct {
-	cli *mautrix.Client
-	h   Handler
-	log zerolog.Logger
+	cli   *mautrix.Client
+	store crypto.Store
+	h     Handler
+	log   zerolog.Logger
 
 	mu sync.Mutex
 	// joined holds the server time of the bot's join to each room it accepted this run, so the
@@ -238,6 +239,12 @@ func (d *dispatcher) message(ctx context.Context, msg Message) {
 	reply := d.h.HandleMessage(ctx, msg)
 	if reply == "" {
 		l.Info().Msg("message ignored")
+		return
+	}
+	// mautrix shares a room session only when it is created, so a device verified later
+	// would never get it. A new session per reply goes to the devices verified now.
+	if err := d.store.RemoveOutboundGroupSession(ctx, msg.RoomID); err != nil {
+		l.Error().Err(err).Msg("failed to reset room session")
 		return
 	}
 	if _, err := d.cli.SendNotice(ctx, msg.RoomID, reply); err != nil {
