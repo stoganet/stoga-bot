@@ -30,6 +30,8 @@ func TestLoad(t *testing.T) {
 		{name: "homeserver with other scheme", env: with("MATRIX_HOMESERVER_URL", "ftp://matrix.example.org"), wantErr: "MATRIX_HOMESERVER_URL"},
 		{name: "homeserver with credentials", env: with("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@matrix.example.org"), wantErr: "MATRIX_HOMESERVER_URL"},
 		{name: "homeserver without hostname", env: with("MATRIX_HOMESERVER_URL", "https://:8008"), wantErr: "MATRIX_HOMESERVER_URL"},
+		{name: "homeserver with port", env: with("MATRIX_HOMESERVER_URL", "https://matrix.example.org:8448")},
+		{name: "homeserver with port out of range", env: with("MATRIX_HOMESERVER_URL", "https://matrix.example.org:99999"), wantErr: "MATRIX_HOMESERVER_URL"},
 		{name: "unparsable homeserver", env: with("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@host:bad"), wantErr: "MATRIX_HOMESERVER_URL"},
 		{name: "missing user ID", env: without("MATRIX_USER_ID"), wantErr: "MATRIX_USER_ID"},
 		{name: "user ID without sigil", env: with("MATRIX_USER_ID", "bot:example.org"), wantErr: "MATRIX_USER_ID"},

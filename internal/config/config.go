@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 
 	"github.com/caarlos0/env/v11"
 	"maunium.net/go/mautrix/id"
@@ -21,7 +22,7 @@ func Load(environ map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse environment: %w", err)
 	}
-	if u, err := url.Parse(cfg.HomeserverURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+	if !validHomeserverURL(cfg.HomeserverURL) {
 		return Config{}, errors.New("MATRIX_HOMESERVER_URL must be an http or https URL without credentials")
 	}
 	// The library's errors quote the value, so they are not wrapped.
@@ -35,4 +36,16 @@ func Load(environ map[string]string) (Config, error) {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must not be the bot itself")
 	}
 	return cfg, nil
+}
+
+func validHomeserverURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		return err == nil && n >= 1 && n <= 65535
+	}
+	return true
 }
