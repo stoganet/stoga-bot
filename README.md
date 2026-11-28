@@ -2,7 +2,7 @@
 
 Chat bot for Stoganet users. Users ask in plain language; the bot uses the Claude API with tool use to act on Stoganet services on their behalf.
 
-Licensed under [MIT](./LICENSE).
+Licensed under [Apache-2.0](./LICENSE).
 
 ## Development
 
