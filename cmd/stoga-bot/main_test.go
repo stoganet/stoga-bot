@@ -8,13 +8,17 @@ import (
 	"testing"
 )
 
-const sentinelPassword = "SENTINEL-password"
+const (
+	sentinelPassword  = "SENTINEL-password"
+	sentinelPickleKey = "SENTINEL-pickle-key"
+)
 
 var validEnv = map[string]string{
 	"MATRIX_HOMESERVER_URL": "https://matrix.example.org",
 	"MATRIX_USER_ID":        "@bot:example.org",
 	"MATRIX_PASSWORD":       sentinelPassword,
 	"MATRIX_ADMIN_USER_ID":  "@admin:example.org",
+	"MATRIX_PICKLE_KEY":     sentinelPickleKey,
 }
 
 func TestRun(t *testing.T) {
@@ -33,8 +37,8 @@ func TestRun(t *testing.T) {
 		{name: "invalid config", env: map[string]string{}, wantErr: "load config"},
 		{name: "invalid config keeps the password out", env: withEnv("MATRIX_USER_ID", sentinelPassword), wantErr: "load config"},
 		{name: "invalid homeserver keeps the password out", env: withEnv("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@host:bad"), wantErr: "load config"},
-		{name: "stops on cancel", env: validEnv, wantStderr: "shutting down"},
-		{name: "logs the bot user", env: validEnv, wantStderr: "user_id=@bot:example.org"},
+		{name: "stops on cancel", env: validEnv, wantStderr: `"message":"shutting down"`},
+		{name: "logs the bot user", env: validEnv, wantStderr: `"user_id":"@bot:example.org"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -42,8 +46,12 @@ func TestRun(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			var stdout, stderr bytes.Buffer
+			env := maps.Clone(tt.env)
+			if env != nil {
+				env["DATA_DIR"] = t.TempDir()
+			}
 
-			err := run(ctx, tt.args, tt.env, &stdout, &stderr)
+			err := run(ctx, tt.args, env, &stdout, &stderr)
 
 			if tt.wantErr == "" && err != nil {
 				t.Fatalf("run() error = %v", err)
@@ -57,11 +65,13 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(stderr.String(), tt.wantStderr) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
-			if strings.Contains(stderr.String(), sentinelPassword) {
-				t.Errorf("stderr leaks the password")
-			}
-			if err != nil && strings.Contains(err.Error(), sentinelPassword) {
-				t.Errorf("run() error leaks the password")
+			for _, secret := range []string{sentinelPassword, sentinelPickleKey} {
+				if strings.Contains(stderr.String(), secret) {
+					t.Errorf("stderr leaks %q", secret)
+				}
+				if err != nil && strings.Contains(err.Error(), secret) {
+					t.Errorf("run() error leaks %q", secret)
+				}
 			}
 		})
 	}

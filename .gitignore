@@ -1,5 +1,6 @@
 /stoga-bot
 /dist/
+/data/
 .env*
 coverage.out
 *.test
