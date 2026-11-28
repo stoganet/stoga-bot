@@ -92,11 +92,15 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 
 	d := &dispatcher{cli: cli, h: h, log: log, joined: map[id.RoomID]time.Time{}}
 	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
-		if evt.Mautrix.EventSource&event.SourceInvite == 0 || evt.GetStateKey() != cli.UserID.String() ||
-			evt.Content.AsMember().Membership != event.MembershipInvite {
+		if evt.GetStateKey() != cli.UserID.String() {
 			return
 		}
-		d.invite(ctx, Invite{RoomID: evt.RoomID, Inviter: evt.Sender})
+		switch membership := evt.Content.AsMember().Membership; {
+		case evt.Mautrix.EventSource&event.SourceInvite != 0 && membership == event.MembershipInvite:
+			d.invite(ctx, Invite{RoomID: evt.RoomID, Inviter: evt.Sender})
+		case evt.Mautrix.EventSource&event.SourceJoin != 0 && membership == event.MembershipJoin:
+			d.joinedAt(evt.RoomID, time.UnixMilli(evt.Timestamp))
+		}
 	})
 	syncer.OnEventType(event.EventMessage, func(ctx context.Context, evt *event.Event) {
 		content := evt.Content.AsMessage()
@@ -133,7 +137,8 @@ type dispatcher struct {
 	log zerolog.Logger
 
 	mu sync.Mutex
-	// joined holds when the bot joined each room this run, so the room's backlog is skipped.
+	// joined holds the server time of the bot's join to each room it accepted this run, so the
+	// room's backlog is skipped. A zero time means the join event has not arrived yet.
 	joined map[id.RoomID]time.Time
 }
 
@@ -148,7 +153,7 @@ func (d *dispatcher) invite(ctx context.Context, inv Invite) {
 		return
 	}
 	d.mu.Lock()
-	d.joined[inv.RoomID] = time.Now()
+	d.joined[inv.RoomID] = time.Time{}
 	d.mu.Unlock()
 	if _, err := d.cli.JoinRoomByID(ctx, inv.RoomID); err != nil {
 		l.Error().Err(err).Msg("failed to join room")
@@ -157,12 +162,20 @@ func (d *dispatcher) invite(ctx context.Context, inv Invite) {
 	l.Info().Msg("joined room")
 }
 
+func (d *dispatcher) joinedAt(roomID id.RoomID, at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t, ok := d.joined[roomID]; ok && t.IsZero() {
+		d.joined[roomID] = at
+	}
+}
+
 func (d *dispatcher) message(ctx context.Context, msg Message) {
 	l := d.log.With().Stringer("room_id", msg.RoomID).Stringer("event_id", msg.EventID).Stringer("sender", msg.Sender).Logger()
 	d.mu.Lock()
 	joinedAt, ok := d.joined[msg.RoomID]
 	d.mu.Unlock()
-	if ok && msg.Sent.Before(joinedAt) {
+	if ok && (joinedAt.IsZero() || msg.Sent.Before(joinedAt)) {
 		l.Info().Msg("message from before joining ignored")
 		return
 	}
