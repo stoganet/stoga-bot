@@ -134,9 +134,10 @@ type env struct {
 	model   *fakeModel
 	history *fakeHistory
 
-	mu      sync.Mutex
-	sent    []string
-	sendErr error
+	mu       sync.Mutex
+	sent     []string
+	sendErr  error
+	sendHang bool
 }
 
 func setup(complete completeFunc) *env {
@@ -153,6 +154,9 @@ func (e *env) answer(t *testing.T, th history.Thread, text string) error {
 }
 
 func (e *env) send(ctx context.Context, text string) error {
+	if e.sendHang {
+		<-ctx.Done()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -201,6 +205,7 @@ func TestAnswerOneTurn(t *testing.T) {
 		loadErr    error
 		appendErr  error
 		sendErr    error
+		sendHang   bool
 		wantErr    bool
 		wantSent   []string
 		wantStored []string
@@ -218,6 +223,7 @@ func TestAnswerOneTurn(t *testing.T) {
 			wantCalls:  hi,
 		},
 		{name: "send fails", complete: echo, sendErr: errSend, wantErr: true, wantSent: []string{"re: hi"}, wantStored: stored, wantCalls: hi},
+		{name: "send hangs", complete: echo, sendHang: true, wantErr: true, wantStored: stored, wantCalls: hi},
 		{name: "complete fails", complete: fail, wantErr: true, wantCalls: hi},
 		{name: "encode fails", complete: echo, encodeErr: errModel, wantErr: true, wantCalls: none},
 		{name: "load fails", complete: echo, loadErr: errModel, wantErr: true, wantCalls: none},
@@ -257,6 +263,7 @@ func TestAnswerOneTurn(t *testing.T) {
 				e.history.loadErr = tt.loadErr
 				e.history.appendErr = tt.appendErr
 				e.sendErr = tt.sendErr
+				e.sendHang = tt.sendHang
 
 				err := e.answer(t, thread, "hi")
 

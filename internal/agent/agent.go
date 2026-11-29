@@ -10,8 +10,12 @@ import (
 	"github.com/stoganet/stoga-bot/internal/history"
 )
 
-// The model already answered and was paid for, so storing the turn gets its own deadline.
-const storeTimeout = 10 * time.Second
+const (
+	// The model already answered and was paid for, so storing the turn gets its own deadline.
+	storeTimeout = 10 * time.Second
+	// Without it, a hanging send would keep the thread busy until ctx ends.
+	sendTimeout = 30 * time.Second
+)
 
 // Message is what a person wrote. Sender comes from the chat event, never from the model.
 type Message struct {
@@ -54,7 +58,8 @@ func New(model Model, h History, timeout time.Duration) *Agent {
 }
 
 // Answer replies through send. If the thread is already answering, msg is answered together with
-// the other messages that arrive meanwhile, in one turn after the current one.
+// the other messages that arrive meanwhile, in one turn after the current one. ctx must live as long
+// as the bot, not one message: a batch runs on the ctx of the call that started it.
 func (a *Agent) Answer(ctx context.Context, t history.Thread, msg Message, send Send) error {
 	if !a.claim(t, msg) {
 		return nil
@@ -130,7 +135,9 @@ func (a *Agent) turn(ctx context.Context, t history.Thread, msgs []Message, send
 	if err := a.history.Append(storeCtx, t, entry, completion.Entry); err != nil {
 		return fmt.Errorf("store history: %w", err)
 	}
-	if err := send(ctx, completion.Text); err != nil {
+	sendCtx, cancelSend := context.WithTimeout(ctx, sendTimeout)
+	defer cancelSend()
+	if err := send(sendCtx, completion.Text); err != nil {
 		return fmt.Errorf("send reply: %w", err)
 	}
 	return nil
