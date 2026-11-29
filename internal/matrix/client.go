@@ -11,7 +11,9 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
+	"maunium.net/go/mautrix/crypto/ssss"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 	_ "modernc.org/sqlite" // registers the pure-Go "sqlite" driver
@@ -21,18 +23,21 @@ import (
 const sqliteParams = "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
 
 type Config struct {
-	HomeserverURL string
-	UserID        id.UserID
-	Password      string
-	PickleKey     string
-	DBPath        string
+	HomeserverURL      string
+	UserID             id.UserID
+	Password           string
+	PickleKey          string
+	RecoveryPassphrase string
+	DBPath             string
 }
 
 type Message struct {
-	RoomID  id.RoomID
-	EventID id.EventID
-	Sender  id.UserID
-	Sent    time.Time
+	RoomID    id.RoomID
+	EventID   id.EventID
+	Sender    id.UserID
+	Sent      time.Time
+	Encrypted bool
+	Verified  bool
 }
 
 type Invite struct {
@@ -93,8 +98,14 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 		return nil, fmt.Errorf("logged in as %s, not %s", cli.UserID, cfg.UserID)
 	}
 	cli.Crypto = helper
+	mach := helper.Machine()
+	mach.SendKeysMinTrust = id.TrustStateCrossSignedTOFU
+	if err := ensureCrossSigning(ctx, mach, cfg.Password, cfg.RecoveryPassphrase, log); err != nil {
+		_ = helper.Close() // The setup error matters more than a close error.
+		return nil, fmt.Errorf("cross-signing: %w", err)
+	}
 
-	d := &dispatcher{cli: cli, h: h, log: log, joined: map[id.RoomID]time.Time{}}
+	d := &dispatcher{cli: cli, store: mach.CryptoStore, h: h, log: log, joined: map[id.RoomID]time.Time{}}
 	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
 		if evt.GetStateKey() != cli.UserID.String() {
 			return
@@ -113,10 +124,12 @@ func Open(ctx context.Context, cfg Config, h Handler, log zerolog.Logger) (*Clie
 			return
 		}
 		d.message(ctx, Message{
-			RoomID:  evt.RoomID,
-			EventID: evt.ID,
-			Sender:  evt.Sender,
-			Sent:    time.UnixMilli(evt.Timestamp),
+			RoomID:    evt.RoomID,
+			EventID:   evt.ID,
+			Sender:    evt.Sender,
+			Sent:      time.UnixMilli(evt.Timestamp),
+			Encrypted: evt.Mautrix.EventSource&event.SourceDecrypted != 0,
+			Verified:  !evt.Mautrix.ForwardedKeys && evt.Mautrix.TrustState >= id.TrustStateCrossSignedTOFU,
 		})
 	})
 
@@ -135,10 +148,50 @@ func (c *Client) Close() error {
 	return c.crypto.Close()
 }
 
+func ensureCrossSigning(ctx context.Context, mach *crypto.OlmMachine, password, passphrase string, log zerolog.Logger) error {
+	hasKeys, signed, err := mach.GetOwnVerificationStatus(ctx)
+	if err != nil {
+		return fmt.Errorf("check device: %w", err)
+	}
+	if hasKeys && signed {
+		return nil
+	}
+	keyID, keyData, err := mach.SSSS.GetDefaultKeyData(ctx)
+	switch {
+	case errors.Is(err, ssss.ErrNoDefaultKeyID) && hasKeys:
+		// New keys would replace the account's identity and void everyone's trust in it.
+		return errors.New("account has cross-signing keys but no secret storage; reset cross-signing by hand")
+	case errors.Is(err, ssss.ErrNoDefaultKeyID):
+		if _, _, err := mach.GenerateAndUploadCrossSigningKeysWithPassword(ctx, password, passphrase); err != nil {
+			return fmt.Errorf("create keys: %w", err)
+		}
+		log.Info().Msg("created cross-signing keys")
+	case err != nil:
+		return fmt.Errorf("read secret storage: %w", err)
+	default:
+		key, err := keyData.VerifyPassphrase(keyID, passphrase)
+		if err != nil {
+			return fmt.Errorf("unlock secret storage: %w", err)
+		}
+		if err := mach.FetchCrossSigningKeysFromSSSS(ctx, key); err != nil {
+			return fmt.Errorf("fetch keys: %w", err)
+		}
+	}
+	if err := mach.SignOwnDevice(ctx, mach.OwnIdentity()); err != nil {
+		return fmt.Errorf("sign device: %w", err)
+	}
+	if err := mach.SignOwnMasterKey(ctx); err != nil {
+		return fmt.Errorf("sign master key: %w", err)
+	}
+	log.Info().Msg("device cross-signed")
+	return nil
+}
+
 type dispatcher struct {
-	cli *mautrix.Client
-	h   Handler
-	log zerolog.Logger
+	cli   *mautrix.Client
+	store crypto.Store
+	h     Handler
+	log   zerolog.Logger
 
 	mu sync.Mutex
 	// joined holds the server time of the bot's join to each room it accepted this run, so the
@@ -186,6 +239,12 @@ func (d *dispatcher) message(ctx context.Context, msg Message) {
 	reply := d.h.HandleMessage(ctx, msg)
 	if reply == "" {
 		l.Info().Msg("message ignored")
+		return
+	}
+	// mautrix shares a room session only when it is created, so a device verified later
+	// would never get it. A new session per reply goes to the devices verified now.
+	if err := d.store.RemoveOutboundGroupSession(ctx, msg.RoomID); err != nil {
+		l.Error().Err(err).Msg("failed to reset room session")
 		return
 	}
 	if _, err := d.cli.SendNotice(ctx, msg.RoomID, reply); err != nil {

@@ -59,11 +59,12 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	defer log.Info().Msg("shutting down")
 
 	client, err := matrix.Open(ctx, matrix.Config{
-		HomeserverURL: cfg.HomeserverURL,
-		UserID:        cfg.UserID,
-		Password:      cfg.Password,
-		PickleKey:     cfg.PickleKey,
-		DBPath:        filepath.Join(cfg.DataDir, "stoga-bot.db"),
+		HomeserverURL:      cfg.HomeserverURL,
+		UserID:             cfg.UserID,
+		Password:           cfg.Password,
+		PickleKey:          cfg.PickleKey,
+		RecoveryPassphrase: cfg.RecoveryPassphrase,
+		DBPath:             filepath.Join(cfg.DataDir, "stoga-bot.db"),
 	}, bot.New(access.New(cfg.AdminUserID), time.Now()), log)
 	if errors.Is(err, context.Canceled) {
 		return nil
