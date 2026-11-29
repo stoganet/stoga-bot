@@ -17,6 +17,7 @@ type Config struct {
 	AdminUserID        id.UserID `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
 	PickleKey          string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
 	RecoveryPassphrase string    `env:"MATRIX_RECOVERY_PASSPHRASE,required,notEmpty"`
+	AnthropicAPIKey    string    `env:"ANTHROPIC_API_KEY,required,notEmpty"`
 	DataDir            string    `env:"DATA_DIR" envDefault:"/data"`
 }
 

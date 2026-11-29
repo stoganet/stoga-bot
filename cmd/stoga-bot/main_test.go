@@ -12,6 +12,7 @@ const (
 	sentinelPassword  = "SENTINEL-password"
 	sentinelPickleKey = "SENTINEL-pickle-key"
 	sentinelRecovery  = "SENTINEL-recovery-passphrase"
+	sentinelAPIKey    = "SENTINEL-api-key"
 )
 
 var validEnv = map[string]string{
@@ -21,6 +22,7 @@ var validEnv = map[string]string{
 	"MATRIX_ADMIN_USER_ID":       "@admin:example.org",
 	"MATRIX_PICKLE_KEY":          sentinelPickleKey,
 	"MATRIX_RECOVERY_PASSPHRASE": sentinelRecovery,
+	"ANTHROPIC_API_KEY":          sentinelAPIKey,
 }
 
 func TestRun(t *testing.T) {
@@ -67,7 +69,7 @@ func TestRun(t *testing.T) {
 			if !strings.Contains(stderr.String(), tt.wantStderr) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), tt.wantStderr)
 			}
-			for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery} {
+			for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery, sentinelAPIKey} {
 				if strings.Contains(stderr.String(), secret) {
 					t.Errorf("stderr leaks %q", secret)
 				}
