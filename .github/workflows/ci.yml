@@ -32,10 +32,10 @@ jobs:
           go-version-file: go.mod
 
       - name: go vet
-        run: go vet ./...
+        run: make vet
 
       - name: go test
-        run: go test -race -count=1 ./...
+        run: make test
 
   lint:
     name: lint
@@ -53,10 +53,14 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run golangci-lint
+      - name: Install golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          install-only: true
+
+      - name: Run golangci-lint
+        run: make lint
 
   build:
     name: build
@@ -75,7 +79,7 @@ jobs:
           go-version-file: go.mod
 
       - name: go build
-        run: go build ./...
+        run: make build
 
   docker-build:
     name: docker build
@@ -116,7 +120,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Run govulncheck
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+
+      - name: Run govulncheck
+        run: make vuln

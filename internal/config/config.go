@@ -15,6 +15,8 @@ type Config struct {
 	UserID        id.UserID `env:"MATRIX_USER_ID,required,notEmpty"`
 	Password      string    `env:"MATRIX_PASSWORD,required,notEmpty"`
 	AdminUserID   id.UserID `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
+	PickleKey     string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
+	DataDir       string    `env:"DATA_DIR" envDefault:"/data"`
 }
 
 func Load(environ map[string]string) (Config, error) {
