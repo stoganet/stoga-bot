@@ -10,6 +10,7 @@ const (
 	sentinelPassword  = "SENTINEL-password"
 	sentinelPickleKey = "SENTINEL-pickle-key"
 	sentinelRecovery  = "SENTINEL-recovery-passphrase"
+	sentinelAPIKey    = "SENTINEL-api-key"
 )
 
 var validEnv = map[string]string{
@@ -19,6 +20,7 @@ var validEnv = map[string]string{
 	"MATRIX_ADMIN_USER_ID":       "@admin:example.org",
 	"MATRIX_PICKLE_KEY":          sentinelPickleKey,
 	"MATRIX_RECOVERY_PASSPHRASE": sentinelRecovery,
+	"ANTHROPIC_API_KEY":          sentinelAPIKey,
 }
 
 func TestLoad(t *testing.T) {
@@ -62,6 +64,8 @@ func TestLoad(t *testing.T) {
 		{name: "empty pickle key", env: with("MATRIX_PICKLE_KEY", ""), wantErr: "MATRIX_PICKLE_KEY"},
 		{name: "missing recovery passphrase", env: without("MATRIX_RECOVERY_PASSPHRASE"), wantErr: "MATRIX_RECOVERY_PASSPHRASE"},
 		{name: "empty recovery passphrase", env: with("MATRIX_RECOVERY_PASSPHRASE", ""), wantErr: "MATRIX_RECOVERY_PASSPHRASE"},
+		{name: "missing API key", env: without("ANTHROPIC_API_KEY"), wantErr: "ANTHROPIC_API_KEY"},
+		{name: "empty API key", env: with("ANTHROPIC_API_KEY", ""), wantErr: "ANTHROPIC_API_KEY"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -73,7 +77,7 @@ func TestLoad(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 				}
-				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery} {
+				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery, sentinelAPIKey} {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("Load() error leaks %q", secret)
 					}
@@ -88,7 +92,8 @@ func TestLoad(t *testing.T) {
 				got.Password != tt.env["MATRIX_PASSWORD"] ||
 				string(got.AdminUserID) != tt.env["MATRIX_ADMIN_USER_ID"] ||
 				got.PickleKey != tt.env["MATRIX_PICKLE_KEY"] ||
-				got.RecoveryPassphrase != tt.env["MATRIX_RECOVERY_PASSPHRASE"] {
+				got.RecoveryPassphrase != tt.env["MATRIX_RECOVERY_PASSPHRASE"] ||
+				got.AnthropicAPIKey != tt.env["ANTHROPIC_API_KEY"] {
 				t.Errorf("Load() = {%s %s %s}, want the values from the env", got.HomeserverURL, got.UserID, got.AdminUserID)
 			}
 		})

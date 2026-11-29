@@ -18,6 +18,7 @@ import (
 	"github.com/stoganet/stoga-bot/internal/access"
 	"github.com/stoganet/stoga-bot/internal/bot"
 	"github.com/stoganet/stoga-bot/internal/config"
+	"github.com/stoganet/stoga-bot/internal/database"
 	"github.com/stoganet/stoga-bot/internal/matrix"
 )
 
@@ -58,25 +59,32 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	log.Info().Str("version", version).Stringer("user_id", cfg.UserID).Msg("starting")
 	defer log.Info().Msg("shutting down")
 
+	db, err := database.Open(ctx, filepath.Join(cfg.DataDir, "stoga-bot.db"))
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			log.Error().Err(err).Msg("failed to close database")
+		}
+	}()
+
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,
 		UserID:             cfg.UserID,
 		Password:           cfg.Password,
 		PickleKey:          cfg.PickleKey,
 		RecoveryPassphrase: cfg.RecoveryPassphrase,
-		DBPath:             filepath.Join(cfg.DataDir, "stoga-bot.db"),
-	}, bot.New(access.New(cfg.AdminUserID), time.Now()), log)
+	}, db, bot.New(access.New(cfg.AdminUserID), time.Now()), log)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("open matrix: %w", err)
 	}
-	defer func() {
-		if err := client.Close(); err != nil {
-			log.Error().Err(err).Msg("failed to close matrix")
-		}
-	}()
 
 	if err := client.Run(ctx); err != nil {
 		return fmt.Errorf("sync: %w", err)

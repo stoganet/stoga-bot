@@ -26,4 +26,5 @@ All configuration comes from environment variables. Nothing secret is stored in 
 | `MATRIX_ADMIN_USER_ID` | The one user the bot answers, on the same server as the bot |
 | `MATRIX_PICKLE_KEY` | Secret that encrypts the bot's keys in its database |
 | `MATRIX_RECOVERY_PASSPHRASE` | Secret that unlocks the bot's cross-signing keys stored on the homeserver |
+| `ANTHROPIC_API_KEY` | Claude API key the bot answers with |
 | `DATA_DIR` | Directory for the bot's database, `/data` by default |
