@@ -4,22 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"slices"
-	"sync/atomic"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/rs/zerolog"
-
-	"github.com/stoganet/stoga-bot/internal/database"
 	"github.com/stoganet/stoga-bot/internal/history"
 )
 
 var (
 	thread      = history.Thread{RoomID: "!room:example.org", RootID: "$root1"}
 	otherThread = history.Thread{RoomID: "!room:example.org", RootID: "$root2"}
+	sentAt      = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	errModel    = errors.New("model down")
 )
+
+type completeFunc func(ctx context.Context, entries []history.Entry) (Completion, error)
 
 type turn struct {
 	Role string `json:"role"`
@@ -34,264 +36,362 @@ func encode(t turn) history.Entry {
 	return b
 }
 
-type fakeModel struct {
-	generate func(ctx context.Context, msgs []history.Entry) (Completion, error)
-	userErr  error
-	encoded  [][]Message
-}
-
-func (m *fakeModel) Encode(msgs []Message) (history.Entry, error) {
-	m.encoded = append(m.encoded, msgs)
-	if m.userErr != nil {
-		return nil, m.userErr
-	}
-	return encode(turn{Role: "user", Text: msgs[0].Text}), nil
-}
-
-func (m *fakeModel) Complete(ctx context.Context, entries []history.Entry) (Completion, error) {
-	return m.generate(ctx, entries)
-}
-
-func echo(_ context.Context, msgs []history.Entry) (Completion, error) {
+func lastText(entries []history.Entry) string {
 	var last turn
-	if err := json.Unmarshal(msgs[len(msgs)-1], &last); err != nil {
-		return Completion{}, err
-	}
-	text := "re: " + last.Text
+	_ = json.Unmarshal(entries[len(entries)-1], &last) // Tests only build valid entries.
+	return last.Text
+}
+
+func echo(_ context.Context, entries []history.Entry) (Completion, error) {
+	text := "re: " + lastText(entries)
 	return Completion{Entry: encode(turn{Role: "assistant", Text: text}), Text: text}, nil
 }
 
-func openHistory(t *testing.T) *history.Store {
-	t.Helper()
-	db, err := database.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatalf("database.Open() error = %v", err)
+func fail(context.Context, []history.Entry) (Completion, error) { return Completion{}, errModel }
+
+// holdFirst blocks the model's first call until release is closed, then returns firstErr or echoes.
+func holdFirst(release <-chan struct{}, firstErr error) completeFunc {
+	var once sync.Once
+	return func(ctx context.Context, entries []history.Entry) (Completion, error) {
+		first := false
+		once.Do(func() { first = true })
+		if !first {
+			return echo(ctx, entries)
+		}
+		<-release
+		if firstErr != nil {
+			return Completion{}, firstErr
+		}
+		return echo(ctx, entries)
 	}
-	t.Cleanup(func() { _ = db.Close() }) // A close error after the test has nothing to fail.
-	h, err := history.Open(t.Context(), db, zerolog.Nop())
-	if err != nil {
-		t.Fatalf("history.Open() error = %v", err)
-	}
-	return h
 }
 
-func stored(t *testing.T, h *history.Store, c history.Thread) []string {
-	t.Helper()
-	msgs, err := h.Load(t.Context(), c)
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+type fakeModel struct {
+	complete  completeFunc
+	encodeErr error
+
+	mu      sync.Mutex
+	encoded [][]Message
+	calls   []string
+	sizes   []int
+}
+
+// Encode joins collected texts with "|" so tests can see which messages went into one turn.
+func (m *fakeModel) Encode(msgs []Message) (history.Entry, error) {
+	m.mu.Lock()
+	m.encoded = append(m.encoded, msgs)
+	m.mu.Unlock()
+	if m.encodeErr != nil {
+		return nil, m.encodeErr
 	}
-	out := make([]string, 0, len(msgs))
-	for _, m := range msgs {
+	texts := make([]string, len(msgs))
+	for i, msg := range msgs {
+		texts[i] = msg.Text
+	}
+	return encode(turn{Role: "user", Text: strings.Join(texts, "|")}), nil
+}
+
+func (m *fakeModel) Complete(ctx context.Context, entries []history.Entry) (Completion, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, lastText(entries))
+	m.sizes = append(m.sizes, len(entries))
+	m.mu.Unlock()
+	return m.complete(ctx, entries)
+}
+
+type fakeHistory struct {
+	loadErr   error
+	appendErr error
+
+	mu      sync.Mutex
+	threads map[history.Thread][]history.Entry
+}
+
+func (h *fakeHistory) Load(_ context.Context, t history.Thread) ([]history.Entry, error) {
+	if h.loadErr != nil {
+		return nil, h.loadErr
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.threads[t]), nil
+}
+
+func (h *fakeHistory) Append(ctx context.Context, t history.Thread, entries ...history.Entry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h.appendErr != nil {
+		return h.appendErr
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.threads[t] = append(h.threads[t], entries...)
+	return nil
+}
+
+type env struct {
+	agent   *Agent
+	model   *fakeModel
+	history *fakeHistory
+
+	mu       sync.Mutex
+	sent     []string
+	sendErr  error
+	sendHang bool
+}
+
+func setup(complete completeFunc) *env {
+	e := &env{
+		model:   &fakeModel{complete: complete},
+		history: &fakeHistory{threads: map[history.Thread][]history.Entry{}},
+	}
+	e.agent = New(e.model, e.history, time.Minute)
+	return e
+}
+
+func (e *env) answer(t *testing.T, th history.Thread, text string) error {
+	return e.agent.Answer(t.Context(), th, Message{Sender: "alice", Text: text, Sent: sentAt}, e.send)
+}
+
+func (e *env) send(ctx context.Context, text string) error {
+	if e.sendHang {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sent = append(e.sent, text)
+	return e.sendErr
+}
+
+func (e *env) check(t *testing.T, wantSent, wantStored, wantCalls []string) {
+	t.Helper()
+	e.mu.Lock()
+	gotSent := slices.Clone(e.sent)
+	e.mu.Unlock()
+	if !slices.Equal(gotSent, wantSent) {
+		t.Errorf("sent = %v, want %v", gotSent, wantSent)
+	}
+	gotStored := []string{}
+	e.history.mu.Lock()
+	for _, entry := range e.history.threads[thread] {
 		var tr turn
-		if err := json.Unmarshal(m, &tr); err != nil {
-			t.Fatalf("unmarshal %s: %v", m, err)
-		}
-		out = append(out, tr.Role+":"+tr.Text)
+		_ = json.Unmarshal(entry, &tr) // The fake model only encodes valid entries.
+		gotStored = append(gotStored, tr.Role+":"+tr.Text)
 	}
-	return out
-}
-
-func TestAnswerKeepsConversation(t *testing.T) {
-	t.Parallel()
-	h := openHistory(t)
-	var seen [][]history.Entry
-	a := New(&fakeModel{generate: func(ctx context.Context, msgs []history.Entry) (Completion, error) {
-		seen = append(seen, slices.Clone(msgs))
-		return echo(ctx, msgs)
-	}}, h, time.Minute)
-
-	for _, text := range []string{"hi", "again"} {
-		got, err := a.Answer(t.Context(), thread, Message{Sender: "aaro", Text: text})
-		if err != nil {
-			t.Fatalf("Answer(%q) error = %v", text, err)
-		}
-		if want := "re: " + text; got != want {
-			t.Errorf("Answer(%q) = %q, want %q", text, got, want)
-		}
+	e.history.mu.Unlock()
+	if !slices.Equal(gotStored, wantStored) {
+		t.Errorf("history = %v, want %v", gotStored, wantStored)
 	}
-
-	if len(seen) != 2 {
-		t.Fatalf("model was called %d times, want 2", len(seen))
-	}
-	if len(seen[0]) != 1 || len(seen[1]) != 3 {
-		t.Errorf("model saw %d then %d messages, want 1 then 3", len(seen[0]), len(seen[1]))
-	}
-	want := []string{"user:hi", "assistant:re: hi", "user:again", "assistant:re: again"}
-	if got := stored(t, h, thread); !slices.Equal(got, want) {
-		t.Errorf("history = %v, want %v", got, want)
+	e.model.mu.Lock()
+	gotCalls := slices.Clone(e.model.calls)
+	e.model.mu.Unlock()
+	if wantCalls != nil && !slices.Equal(gotCalls, wantCalls) {
+		t.Errorf("model calls = %v, want %v", gotCalls, wantCalls)
 	}
 }
 
-func TestAnswerPassesMessageToModel(t *testing.T) {
+func TestAnswerOneTurn(t *testing.T) {
 	t.Parallel()
-	m := &fakeModel{generate: echo}
-	a := New(m, openHistory(t), time.Minute)
-	msg := Message{Sender: "aaro", Text: "hi", Sent: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-
-	if _, err := a.Answer(t.Context(), thread, msg); err != nil {
-		t.Fatalf("Answer() error = %v", err)
-	}
-
-	if len(m.encoded) != 1 || !slices.Equal(m.encoded[0], []Message{msg}) {
-		t.Errorf("model encoded %v, want [%v]", m.encoded, msg)
-	}
-}
-
-func TestAnswerStoresNothingOnFailure(t *testing.T) {
-	t.Parallel()
-	errModel := errors.New("model down")
+	errSend := errors.New("room gone")
+	stored := []string{"user:hi", "assistant:re: hi"}
+	hi, none := []string{"hi"}, []string{}
 	tests := []struct {
-		name  string
-		model *fakeModel
+		name       string
+		complete   completeFunc
+		encodeErr  error
+		loadErr    error
+		appendErr  error
+		sendErr    error
+		sendHang   bool
+		wantErr    bool
+		wantSent   []string
+		wantStored []string
+		wantCalls  []string
 	}{
+		{name: "answers", complete: echo, wantSent: []string{"re: hi"}, wantStored: stored, wantCalls: hi},
 		{
-			name: "generate fails",
-			model: &fakeModel{generate: func(context.Context, []history.Entry) (Completion, error) {
-				return Completion{}, errModel
-			}},
+			name: "stores a completion arriving at the deadline",
+			complete: func(ctx context.Context, entries []history.Entry) (Completion, error) {
+				<-ctx.Done()
+				return echo(ctx, entries)
+			},
+			wantSent:   []string{"re: hi"},
+			wantStored: stored,
+			wantCalls:  hi,
 		},
+		{name: "send fails", complete: echo, sendErr: errSend, wantErr: true, wantSent: []string{"re: hi"}, wantStored: stored, wantCalls: hi},
+		{name: "send hangs", complete: echo, sendHang: true, wantErr: true, wantStored: stored, wantCalls: hi},
+		{name: "complete fails", complete: fail, wantErr: true, wantCalls: hi},
+		{name: "encode fails", complete: echo, encodeErr: errModel, wantErr: true, wantCalls: none},
+		{name: "load fails", complete: echo, loadErr: errModel, wantErr: true, wantCalls: none},
+		{name: "store fails", complete: echo, appendErr: errModel, wantErr: true, wantCalls: hi},
 		{
 			name: "completion has no text",
-			model: &fakeModel{generate: func(context.Context, []history.Entry) (Completion, error) {
+			complete: func(context.Context, []history.Entry) (Completion, error) {
 				return Completion{Entry: encode(turn{Role: "assistant"})}, nil
-			}},
+			},
+			wantErr:   true,
+			wantCalls: hi,
 		},
 		{
 			name: "completion has no entry",
-			model: &fakeModel{generate: func(context.Context, []history.Entry) (Completion, error) {
+			complete: func(context.Context, []history.Entry) (Completion, error) {
 				return Completion{Text: "hi"}, nil
-			}},
+			},
+			wantErr:   true,
+			wantCalls: hi,
 		},
-		{name: "user message fails", model: &fakeModel{generate: echo, userErr: errModel}},
 		{
-			name: "timeout",
-			model: &fakeModel{generate: func(ctx context.Context, _ []history.Entry) (Completion, error) {
+			name: "times out",
+			complete: func(ctx context.Context, _ []history.Entry) (Completion, error) {
 				<-ctx.Done()
 				return Completion{}, ctx.Err()
-			}},
+			},
+			wantErr:   true,
+			wantCalls: hi,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			h := openHistory(t)
-			a := New(tt.model, h, 50*time.Millisecond)
+			synctest.Test(t, func(t *testing.T) {
+				e := setup(tt.complete)
+				e.model.encodeErr = tt.encodeErr
+				e.history.loadErr = tt.loadErr
+				e.history.appendErr = tt.appendErr
+				e.sendErr = tt.sendErr
+				e.sendHang = tt.sendHang
 
-			_, err := a.Answer(t.Context(), thread, Message{Sender: "aaro", Text: "hi"})
+				err := e.answer(t, thread, "hi")
 
-			if err == nil {
-				t.Fatal("Answer() error = nil, want an error")
-			}
-			if got := stored(t, h, thread); len(got) != 0 {
-				t.Errorf("history = %v, want nothing stored", got)
-			}
+				if (err != nil) != tt.wantErr {
+					t.Errorf("Answer() error = %v, want error %v", err, tt.wantErr)
+				}
+				e.check(t, tt.wantSent, tt.wantStored, tt.wantCalls)
+				want := []Message{{Sender: "alice", Text: "hi", Sent: sentAt}}
+				if tt.loadErr == nil && (len(e.model.encoded) != 1 || !slices.Equal(e.model.encoded[0], want)) {
+					t.Errorf("model encoded %v, want [%v]", e.model.encoded, want)
+				}
+			})
 		})
 	}
 }
 
-func TestAnswerStoresCompletionArrivingAtDeadline(t *testing.T) {
+func TestAnswerKeepsConversation(t *testing.T) {
 	t.Parallel()
-	h := openHistory(t)
-	a := New(&fakeModel{generate: func(ctx context.Context, msgs []history.Entry) (Completion, error) {
-		<-ctx.Done()
-		return echo(ctx, msgs)
-	}}, h, 50*time.Millisecond)
+	e := setup(echo)
 
-	got, err := a.Answer(t.Context(), thread, Message{Sender: "aaro", Text: "hi"})
+	for _, text := range []string{"hi", "again"} {
+		if err := e.answer(t, thread, text); err != nil {
+			t.Fatalf("Answer(%q) error = %v", text, err)
+		}
+	}
 
-	if err != nil {
-		t.Fatalf("Answer() error = %v", err)
-	}
-	if got != "re: hi" {
-		t.Errorf("Answer() = %q, want %q", got, "re: hi")
-	}
-	want := []string{"user:hi", "assistant:re: hi"}
-	if got := stored(t, h, thread); !slices.Equal(got, want) {
-		t.Errorf("history = %v, want %v", got, want)
+	e.check(t,
+		[]string{"re: hi", "re: again"},
+		[]string{"user:hi", "assistant:re: hi", "user:again", "assistant:re: again"},
+		[]string{"hi", "again"})
+	if want := []int{1, 3}; !slices.Equal(e.model.sizes, want) {
+		t.Errorf("model got %v entries per call, want %v (earlier turns included)", e.model.sizes, want)
 	}
 }
 
-func TestAnswerSerializesOneThread(t *testing.T) {
+func TestAnswerCollectsMessagesWhileBusy(t *testing.T) {
 	t.Parallel()
-	h := openHistory(t)
-	release := make(chan struct{})
-	firstStarted := make(chan struct{})
-	var running, maxRunning, calls atomic.Int32
-	a := New(&fakeModel{generate: func(ctx context.Context, msgs []history.Entry) (Completion, error) {
-		n := running.Add(1)
-		defer running.Add(-1)
-		if n > maxRunning.Load() {
-			maxRunning.Store(n)
-		}
-		if calls.Add(1) == 1 {
-			close(firstStarted)
-			<-release
-		}
-		return echo(ctx, msgs)
-	}}, h, time.Minute)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		e := setup(holdFirst(release, nil))
+		first := make(chan error, 1)
+		go func() { first <- e.answer(t, thread, "a") }()
+		synctest.Wait()
 
-	errs := make(chan error, 2)
-	go func() { _, err := a.Answer(t.Context(), thread, Message{Sender: "aaro", Text: "first"}); errs <- err }()
-	<-firstStarted
-	go func() { _, err := a.Answer(t.Context(), thread, Message{Sender: "aaro", Text: "second"}); errs <- err }()
-	// Without the lock, the second turn would reach the model while the first one is held.
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	for range 2 {
-		if err := <-errs; err != nil {
+		for _, text := range []string{"b", "c", "d"} {
+			if err := e.answer(t, thread, text); err != nil {
+				t.Fatalf("Answer(%q) while busy error = %v", text, err)
+			}
+		}
+		close(release)
+		if err := <-first; err != nil {
 			t.Fatalf("Answer() error = %v", err)
 		}
+		if err := e.answer(t, thread, "e"); err != nil {
+			t.Fatalf("Answer() after the batch error = %v", err)
+		}
+
+		e.check(t,
+			[]string{"re: a", "re: b|c|d", "re: e"},
+			[]string{"user:a", "assistant:re: a", "user:b|c|d", "assistant:re: b|c|d", "user:e", "assistant:re: e"},
+			[]string{"a", "b|c|d", "e"})
+	})
+}
+
+func TestAnswerDropsCollectedMessagesOnFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		e := setup(holdFirst(release, errModel))
+		first := make(chan error, 1)
+		go func() { first <- e.answer(t, thread, "a") }()
+		synctest.Wait()
+
+		if err := e.answer(t, thread, "b"); err != nil {
+			t.Fatalf("Answer() while busy error = %v", err)
+		}
+		close(release)
+		if err := <-first; !errors.Is(err, errModel) {
+			t.Fatalf("Answer() error = %v, want %v", err, errModel)
+		}
+		if err := e.answer(t, thread, "c"); err != nil {
+			t.Fatalf("Answer() after the failure error = %v", err)
+		}
+
+		e.check(t, []string{"re: c"}, []string{"user:c", "assistant:re: c"}, []string{"a", "c"})
+	})
+}
+
+func TestAnswerFreesThreadAfterPanic(t *testing.T) {
+	t.Parallel()
+	var once sync.Once
+	e := setup(func(ctx context.Context, entries []history.Entry) (Completion, error) {
+		once.Do(func() { panic("provider bug") })
+		return echo(ctx, entries)
+	})
+
+	func() {
+		defer func() {
+			if r := recover(); r != "provider bug" {
+				t.Errorf("recover() = %v, want the panic passed on", r)
+			}
+		}()
+		_ = e.answer(t, thread, "a")
+	}()
+	if err := e.answer(t, thread, "b"); err != nil {
+		t.Fatalf("Answer() after a panic error = %v", err)
 	}
 
-	if got := maxRunning.Load(); got != 1 {
-		t.Errorf("model ran %d turns of one thread at once, want 1", got)
-	}
-	want := []string{"user:first", "assistant:re: first", "user:second", "assistant:re: second"}
-	if got := stored(t, h, thread); !slices.Equal(got, want) {
-		t.Errorf("history = %v, want %v", got, want)
-	}
+	e.check(t, []string{"re: b"}, []string{"user:b", "assistant:re: b"}, []string{"a", "b"})
 }
 
 func TestAnswerDoesNotBlockOtherThreads(t *testing.T) {
 	t.Parallel()
-	h := openHistory(t)
-	release := make(chan struct{})
-	started := make(chan struct{})
-	a := New(&fakeModel{generate: func(ctx context.Context, msgs []history.Entry) (Completion, error) {
-		var last turn
-		_ = json.Unmarshal(msgs[len(msgs)-1], &last) // The fake only branches on it; echo checks the error.
-		if last.Text == "slow" {
-			close(started)
-			<-release
-		}
-		return echo(ctx, msgs)
-	}}, h, time.Minute)
-	slow := make(chan error, 1)
-	go func() { _, err := a.Answer(t.Context(), thread, Message{Sender: "aaro", Text: "slow"}); slow <- err }()
-	<-started
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		e := setup(holdFirst(release, nil))
+		slow := make(chan error, 1)
+		go func() { slow <- e.answer(t, thread, "slow") }()
+		synctest.Wait()
 
-	fast := make(chan error, 1)
-	go func() {
-		_, err := a.Answer(t.Context(), otherThread, Message{Sender: "aaro", Text: "fast"})
-		fast <- err
-	}()
-
-	select {
-	case err := <-fast:
-		if err != nil {
+		if err := e.answer(t, otherThread, "fast"); err != nil {
 			t.Errorf("Answer() in another thread error = %v", err)
 		}
+		e.check(t, []string{"re: fast"}, []string{}, nil)
+
 		close(release)
-	case <-time.After(5 * time.Second):
-		t.Error("Answer() in another thread waited for the slow thread")
-		close(release)
-		if err := <-fast; err != nil {
-			t.Errorf("Answer() in another thread error = %v", err)
+		if err := <-slow; err != nil {
+			t.Errorf("Answer() slow error = %v", err)
 		}
-	}
-	// Both turns must finish before the test's database is closed.
-	if err := <-slow; err != nil {
-		t.Errorf("Answer() slow error = %v", err)
-	}
+	})
 }
