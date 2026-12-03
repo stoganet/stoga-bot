@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -78,6 +79,12 @@ type replyHandler struct{}
 func (replyHandler) HandleInvite(context.Context, Invite) bool { return true }
 
 func (replyHandler) HandleEvent(context.Context, Event) string { return "hi" }
+
+type failingReset struct{ *crypto.MemoryStore }
+
+func (failingReset) RemoveOutboundGroupSession(context.Context, id.RoomID) error {
+	return errors.New("database is locked")
+}
 
 type testDevice struct {
 	user     id.UserID
@@ -190,5 +197,16 @@ func TestDispatcherReplacesMissingKey(t *testing.T) {
 				t.Errorf("key replaced = %v, want %v", gotNew, tt.wantNew)
 			}
 		})
+	}
+}
+
+func TestDispatcherSkipsReplyWhenResetFails(t *testing.T) {
+	t.Parallel()
+	d, sent := newKeyRoom(t, failingReset{crypto.NewMemoryStore(nil)}, []testDevice{{user: alice, id: "PHONE", hasKey: true}})
+
+	d.message(t.Context(), Event{RoomID: room, Sent: joined})
+
+	if sent.Load() {
+		t.Error("reply sent with a key an unverified device holds")
 	}
 }

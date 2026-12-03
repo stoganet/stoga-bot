@@ -222,7 +222,9 @@ func (d *dispatcher) message(ctx context.Context, ev Event) {
 	}
 	if err != nil || missing {
 		if err := d.mach.CryptoStore.RemoveOutboundGroupSession(ctx, ev.RoomID); err != nil {
+			// The old key may be held by a device that must not read the reply.
 			l.Error().Err(err).Msg("failed to reset room session")
+			return
 		}
 	}
 	if _, err := d.cli.SendNotice(ctx, ev.RoomID, reply); err != nil {
