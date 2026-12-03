@@ -259,14 +259,13 @@ func (d *dispatcher) keyMissing(ctx context.Context, roomID id.RoomID) (bool, er
 				continue
 			}
 			// A failed lookup counts as untrusted, as mautrix does when it shares the key.
-			if trust, _ := d.mach.ResolveTrustContext(ctx, dev); trust < d.mach.SendKeysMinTrust {
-				continue
-			}
+			trust, _ := d.mach.ResolveTrustContext(ctx, dev)
 			shared, err := d.mach.CryptoStore.IsOutboundGroupSessionShared(ctx, user, dev.IdentityKey, session.ID())
 			if err != nil {
 				return false, fmt.Errorf("check room key of %s: %w", dev.DeviceID, err)
 			}
-			if !shared {
+			// A device that is no longer trusted must not keep reading with the current key.
+			if trusted := trust >= d.mach.SendKeysMinTrust; trusted != shared {
 				return true, nil
 			}
 		}

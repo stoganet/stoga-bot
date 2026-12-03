@@ -99,6 +99,7 @@ func TestDispatcherReplacesMissingKey(t *testing.T) {
 			{user: alice, id: "LAPTOP", verified: true},
 		}, wantNew: true},
 		{name: "unverified device lacks key", devices: []device{{user: alice, id: "PHONE"}}, wantNew: false},
+		{name: "unverified device has key", devices: []device{{user: alice, id: "PHONE", hasKey: true}}, wantNew: true},
 		{name: "bot's own device lacks key", devices: []device{{user: bot, id: botPhone, verified: true}}, wantNew: false},
 		{name: "non-member's device lacks key", devices: []device{{user: stranger, id: "PHONE", verified: true}}, wantNew: false},
 		{name: "member's devices not loaded yet", unloaded: true, wantNew: true},
