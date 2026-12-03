@@ -86,10 +86,11 @@ func TestDispatcherReplacesMissingKey(t *testing.T) {
 		hasKey   bool
 	}
 	tests := []struct {
-		name    string
-		noKey   bool
-		devices []device
-		wantNew bool
+		name     string
+		noKey    bool
+		unloaded bool
+		devices  []device
+		wantNew  bool
 	}{
 		{name: "no room key yet", noKey: true, devices: []device{{user: alice, id: "PHONE", verified: true}}, wantNew: false},
 		{name: "verified device has key", devices: []device{{user: alice, id: "PHONE", verified: true, hasKey: true}}, wantNew: false},
@@ -100,6 +101,7 @@ func TestDispatcherReplacesMissingKey(t *testing.T) {
 		{name: "unverified device lacks key", devices: []device{{user: alice, id: "PHONE"}}, wantNew: false},
 		{name: "bot's own device lacks key", devices: []device{{user: bot, id: botPhone, verified: true}}, wantNew: false},
 		{name: "non-member's device lacks key", devices: []device{{user: stranger, id: "PHONE", verified: true}}, wantNew: false},
+		{name: "member's devices not loaded yet", unloaded: true, wantNew: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -136,7 +138,10 @@ func TestDispatcherReplacesMissingKey(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			byUser := map[id.UserID]map[id.DeviceID]*id.Device{}
+			byUser := map[id.UserID]map[id.DeviceID]*id.Device{bot: {}}
+			if !tt.unloaded {
+				byUser[alice] = map[id.DeviceID]*id.Device{}
+			}
 			for _, dev := range tt.devices {
 				d := &id.Device{UserID: dev.user, DeviceID: dev.id, IdentityKey: id.IdentityKey("key-" + dev.id)}
 				if dev.verified {

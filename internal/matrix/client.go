@@ -250,6 +250,10 @@ func (d *dispatcher) keyMissing(ctx context.Context, roomID id.RoomID) (bool, er
 		if err != nil {
 			return false, fmt.Errorf("get devices of %s: %w", user, err)
 		}
+		// nil means mautrix has not loaded the list yet. A new key makes it load the list and share.
+		if devices == nil {
+			return true, nil
+		}
 		for _, dev := range devices {
 			if user == d.cli.UserID && dev.DeviceID == d.cli.DeviceID {
 				continue
