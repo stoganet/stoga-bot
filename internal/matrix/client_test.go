@@ -2,10 +2,15 @@ package matrix
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
 
@@ -55,6 +60,113 @@ func TestDispatcherSkipsHistory(t *testing.T) {
 
 			if passed := len(h.got) == 1; passed != tt.wantPassed {
 				t.Errorf("message passed to handler = %v, want %v", passed, tt.wantPassed)
+			}
+		})
+	}
+}
+
+type replyHandler struct{}
+
+func (replyHandler) HandleInvite(context.Context, Invite) bool { return true }
+
+func (replyHandler) HandleEvent(context.Context, Event) string { return "hi" }
+
+func TestDispatcherReplacesMissingKey(t *testing.T) {
+	t.Parallel()
+	const (
+		bot      id.UserID   = "@bot:example.org"
+		botPhone id.DeviceID = "BOTDEVICE"
+		alice    id.UserID   = "@alice:example.org"
+		stranger id.UserID   = "@stranger:example.org"
+	)
+	type device struct {
+		user     id.UserID
+		id       id.DeviceID
+		verified bool
+		hasKey   bool
+	}
+	tests := []struct {
+		name    string
+		noKey   bool
+		devices []device
+		wantNew bool
+	}{
+		{name: "no room key yet", noKey: true, devices: []device{{user: alice, id: "PHONE", verified: true}}, wantNew: false},
+		{name: "verified device has key", devices: []device{{user: alice, id: "PHONE", verified: true, hasKey: true}}, wantNew: false},
+		{name: "verified device lacks key", devices: []device{
+			{user: alice, id: "PHONE", verified: true, hasKey: true},
+			{user: alice, id: "LAPTOP", verified: true},
+		}, wantNew: true},
+		{name: "unverified device lacks key", devices: []device{{user: alice, id: "PHONE"}}, wantNew: false},
+		{name: "bot's own device lacks key", devices: []device{{user: bot, id: botPhone, verified: true}}, wantNew: false},
+		{name: "non-member's device lacks key", devices: []device{{user: stranger, id: "PHONE", verified: true}}, wantNew: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"event_id":"$reply"}`))
+			}))
+			t.Cleanup(srv.Close)
+			cli, err := mautrix.NewClient(srv.URL, bot, "token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cli.DeviceID = botPhone
+			states := mautrix.NewMemoryStateStore()
+			cli.StateStore = states
+			for _, user := range []id.UserID{bot, alice} {
+				if err := states.SetMembership(ctx, room, user, event.MembershipJoin); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := crypto.NewMemoryStore(nil)
+			log := zerolog.Nop()
+			mach := crypto.NewOlmMachine(cli, &log, store, states.(crypto.StateStore))
+			mach.SendKeysMinTrust = id.TrustStateCrossSignedTOFU
+
+			session, err := crypto.NewOutboundGroupSession(room, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Shared = true
+			if !tt.noKey {
+				if err := store.AddOutboundGroupSession(ctx, session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			byUser := map[id.UserID]map[id.DeviceID]*id.Device{}
+			for _, dev := range tt.devices {
+				d := &id.Device{UserID: dev.user, DeviceID: dev.id, IdentityKey: id.IdentityKey("key-" + dev.id)}
+				if dev.verified {
+					d.Trust = id.TrustStateVerified
+				}
+				if byUser[dev.user] == nil {
+					byUser[dev.user] = map[id.DeviceID]*id.Device{}
+				}
+				byUser[dev.user][dev.id] = d
+				if dev.hasKey {
+					if err := store.MarkOutboundGroupSessionShared(ctx, dev.user, d.IdentityKey, session.ID()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for user, devices := range byUser {
+				if err := store.PutDevices(ctx, user, devices); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := &dispatcher{cli: cli, mach: mach, h: replyHandler{}, log: zerolog.Nop()}
+
+			d.message(ctx, Event{RoomID: room, Sent: joined})
+
+			after, err := store.GetOutboundGroupSession(ctx, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotNew := !tt.noKey && after == nil; gotNew != tt.wantNew {
+				t.Errorf("key replaced = %v, want %v", gotNew, tt.wantNew)
 			}
 		})
 	}
