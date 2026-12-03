@@ -14,13 +14,13 @@ const room id.RoomID = "!room:example.org"
 var joined = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 type recordingHandler struct {
-	got []Message
+	got []Event
 }
 
 func (h *recordingHandler) HandleInvite(context.Context, Invite) bool { return true }
 
-func (h *recordingHandler) HandleMessage(_ context.Context, msg Message) string {
-	h.got = append(h.got, msg)
+func (h *recordingHandler) HandleEvent(_ context.Context, ev Event) string {
+	h.got = append(h.got, ev)
 	return ""
 }
 
@@ -51,7 +51,7 @@ func TestDispatcherSkipsHistory(t *testing.T) {
 				d.joinedAt(room, at)
 			}
 
-			d.message(t.Context(), Message{RoomID: room, Sent: tt.sent})
+			d.message(t.Context(), Event{RoomID: room, Sent: tt.sent})
 
 			if passed := len(h.got) == 1; passed != tt.wantPassed {
 				t.Errorf("message passed to handler = %v, want %v", passed, tt.wantPassed)
