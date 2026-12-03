@@ -86,6 +86,18 @@ func (failingReset) RemoveOutboundGroupSession(context.Context, id.RoomID) error
 	return errors.New("database is locked")
 }
 
+type failingDevices struct{ *crypto.MemoryStore }
+
+func (failingDevices) GetDevices(context.Context, id.UserID) (map[id.DeviceID]*id.Device, error) {
+	return nil, errors.New("database is locked")
+}
+
+type failingTrust struct{ *crypto.MemoryStore }
+
+func (failingTrust) GetCrossSigningKeys(context.Context, id.UserID) (map[id.CrossSigningUsage]id.CrossSigningKey, error) {
+	return nil, errors.New("database is locked")
+}
+
 type testDevice struct {
 	user     id.UserID
 	id       id.DeviceID
@@ -208,5 +220,32 @@ func TestDispatcherSkipsReplyWhenResetFails(t *testing.T) {
 
 	if sent.Load() {
 		t.Error("reply sent with a key an unverified device holds")
+	}
+}
+
+func TestDispatcherReplacesKeyWhenCheckFails(t *testing.T) {
+	t.Parallel()
+	store := failingDevices{crypto.NewMemoryStore(nil)}
+	d, sent := newKeyRoom(t, store, nil)
+
+	d.message(t.Context(), Event{RoomID: room, Sent: joined})
+
+	if after, err := store.GetOutboundGroupSession(t.Context(), room); err != nil || after != nil {
+		t.Errorf("room key = %v, %v; want replaced", after, err)
+	}
+	if !sent.Load() {
+		t.Error("reply not sent")
+	}
+}
+
+func TestDispatcherTreatsFailedTrustLookupAsUntrusted(t *testing.T) {
+	t.Parallel()
+	store := failingTrust{crypto.NewMemoryStore(nil)}
+	d, _ := newKeyRoom(t, store, []testDevice{{user: alice, id: "PHONE"}})
+
+	d.message(t.Context(), Event{RoomID: room, Sent: joined})
+
+	if after, err := store.GetOutboundGroupSession(t.Context(), room); err != nil || after == nil {
+		t.Errorf("room key = %v, %v; want kept", after, err)
 	}
 }
