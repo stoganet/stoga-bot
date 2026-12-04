@@ -2,15 +2,17 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
-	"github.com/stoganet/stoga-bot/internal/history"
+	"go.mau.fi/util/exsync"
 )
 
 const (
+	// Storing a message must not hang the caller.
+	addTimeout = 10 * time.Second
 	// The model already answered and was paid for, so storing the turn gets its own deadline.
 	storeTimeout = 10 * time.Second
 	// Without it, a hanging send would keep the thread busy until ctx ends.
@@ -18,126 +20,105 @@ const (
 )
 
 var (
+	ErrBusy      = errors.New("thread is already answering")
 	ErrRefused   = errors.New("model refused to answer")
 	ErrTruncated = errors.New("model reply was cut off")
 )
 
+type Thread struct {
+	RoomID string
+	RootID string
+}
+
+// Entry is one stored history item in the model provider's own format, kept byte for byte.
+type Entry = json.RawMessage
+
 // Message is what a person wrote. Sender comes from the chat event, never from the model.
 type Message struct {
-	Sender string
-	Text   string
-	Sent   time.Time
+	EventID string
+	Sender  string
+	Text    string
+	Sent    time.Time
 }
 
 // Completion.Entry is the model's whole turn as the provider returned it; it goes back unchanged on the next turn.
 type Completion struct {
-	Entry history.Entry
+	Entry Entry
 	Text  string
 }
 
 type Model interface {
-	Encode(msgs []Message) (history.Entry, error)
-	Complete(ctx context.Context, entries []history.Entry) (Completion, error)
+	Encode(msgs []Message) (Entry, error)
+	Complete(ctx context.Context, entries []Entry) (Completion, error)
 }
 
-// Send must reply into the thread, not to one event: a batch is answered through the first caller's Send.
+// Send must reply into the thread, not to one event.
 type Send func(ctx context.Context, text string) error
 
-type History interface {
-	Load(ctx context.Context, t history.Thread) ([]history.Entry, error)
-	Append(ctx context.Context, t history.Thread, entries ...history.Entry) error
+type Store interface {
+	AddMessage(ctx context.Context, t Thread, m Message) error
+	Load(ctx context.Context, t Thread) ([]Entry, []Message, error)
+	AddEntries(ctx context.Context, t Thread, sent []Message, prompt, reply Entry) error
+	DeleteMessages(ctx context.Context, t Thread, msgs []Message) error
 }
 
 type Agent struct {
 	model   Model
-	history History
+	store   Store
 	timeout time.Duration
-
-	mu sync.Mutex
-	// A thread is busy while it has an entry; the entry holds messages that arrived meanwhile.
-	busy map[history.Thread][]Message
+	busy    *exsync.Set[Thread]
 }
 
-func New(model Model, h History, timeout time.Duration) *Agent {
-	return &Agent{model: model, history: h, timeout: timeout, busy: map[history.Thread][]Message{}}
+func New(model Model, store Store, timeout time.Duration) *Agent {
+	return &Agent{model: model, store: store, timeout: timeout, busy: exsync.NewSet[Thread]()}
 }
 
-// Answer replies through send. If the thread is already answering, msg is answered together with
-// the other messages that arrive meanwhile, in one turn after the current one. ctx must live as long
-// as the bot, not one message: a batch runs on the ctx of the call that started it.
-func (a *Agent) Answer(ctx context.Context, t history.Thread, msg Message, send Send) error {
-	if !a.claim(t, msg) {
-		return nil
+// Answer stores msg, then answers the thread's unsent messages in one turn. If the thread is
+// already answering it returns ErrBusy, and msg waits to be sent with the thread's next turn.
+func (a *Agent) Answer(ctx context.Context, t Thread, msg Message, send Send) error {
+	addCtx, cancel := context.WithTimeout(ctx, addTimeout)
+	defer cancel()
+	if err := a.store.AddMessage(addCtx, t, msg); err != nil {
+		return fmt.Errorf("store message: %w", err)
 	}
-	defer a.releaseOnPanic(t)
-
-	msgs := []Message{msg}
-	for {
-		err := a.turn(ctx, t, msgs, send)
-		var more bool
-		if msgs, more = a.takeWaiting(t, err); !more {
-			return err
-		}
+	if !a.busy.Add(t) {
+		return ErrBusy
 	}
+	defer a.busy.Remove(t)
+	return a.turn(ctx, t, send)
 }
 
-// claim marks the thread busy. If it already is, msg waits for the running call's next turn.
-func (a *Agent) claim(t history.Thread, msg Message) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if waiting, busy := a.busy[t]; busy {
-		a.busy[t] = append(waiting, msg)
-		return false
-	}
-	a.busy[t] = nil
-	return true
-}
-
-// takeWaiting frees the thread under the same lock as the check, so no message is added in between and lost.
-func (a *Agent) takeWaiting(t history.Thread, err error) ([]Message, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	waiting := a.busy[t]
-	if err != nil || len(waiting) == 0 {
-		delete(a.busy, t)
-		return nil, false
-	}
-	a.busy[t] = nil
-	return waiting, true
-}
-
-// releaseOnPanic frees the thread when a turn panics, or its later messages would wait forever.
-func (a *Agent) releaseOnPanic(t history.Thread) {
-	if r := recover(); r != nil {
-		a.mu.Lock()
-		delete(a.busy, t)
-		a.mu.Unlock()
-		panic(r)
-	}
-}
-
-func (a *Agent) turn(ctx context.Context, t history.Thread, msgs []Message, send Send) error {
+func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	turnCtx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 
-	entries, err := a.history.Load(turnCtx, t)
+	entries, unsent, err := a.store.Load(turnCtx, t)
 	if err != nil {
 		return fmt.Errorf("load history: %w", err)
 	}
-	entry, err := a.model.Encode(msgs)
+	if len(unsent) == 0 {
+		return nil
+	}
+	prompt, err := a.model.Encode(unsent)
 	if err != nil {
 		return fmt.Errorf("encode messages: %w", err)
 	}
-	completion, err := a.model.Complete(turnCtx, append(entries, entry))
+	completion, err := a.model.Complete(turnCtx, append(entries, prompt))
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancelStore()
+	// Sending these again would fail the same way with every later message and block the thread for good.
+	if errors.Is(err, ErrRefused) || errors.Is(err, ErrTruncated) {
+		if derr := a.store.DeleteMessages(storeCtx, t, unsent); derr != nil {
+			return errors.Join(fmt.Errorf("complete: %w", err), fmt.Errorf("delete messages: %w", derr))
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("complete: %w", err)
 	}
 	if completion.Text == "" || len(completion.Entry) == 0 {
 		return errors.New("complete: completion has no text or no entry")
 	}
-	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
-	defer cancelStore()
-	if err := a.history.Append(storeCtx, t, entry, completion.Entry); err != nil {
+	if err := a.store.AddEntries(storeCtx, t, unsent, prompt, completion.Entry); err != nil {
 		return fmt.Errorf("store history: %w", err)
 	}
 	sendCtx, cancelSend := context.WithTimeout(ctx, sendTimeout)

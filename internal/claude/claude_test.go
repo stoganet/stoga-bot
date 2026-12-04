@@ -14,7 +14,6 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
-	"github.com/stoganet/stoga-bot/internal/history"
 )
 
 const apiKey = "sk-ant-test-secret"
@@ -81,7 +80,7 @@ func TestEncode(t *testing.T) {
 func TestCompleteRequest(t *testing.T) {
 	t.Parallel()
 	c, req, body := newServer(t, http.StatusOK, reply("end_turn", `[{"type":"text","text":"ok"}]`))
-	entries := []history.Entry{
+	entries := []agent.Entry{
 		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"hi"}]}`),
 		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig"},{"type":"text","text":"hello"}]}`),
 		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"again"}]}`),

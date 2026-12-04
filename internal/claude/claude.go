@@ -12,7 +12,6 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
-	"github.com/stoganet/stoga-bot/internal/history"
 )
 
 const (
@@ -29,7 +28,7 @@ func New(apiKey string, opts ...option.RequestOption) *Client {
 	return &Client{api: anthropic.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...)}
 }
 
-func (c *Client) Encode(msgs []agent.Message) (history.Entry, error) {
+func (c *Client) Encode(msgs []agent.Message) (agent.Entry, error) {
 	blocks := make([]anthropic.BetaContentBlockParamUnion, len(msgs))
 	for i, m := range msgs {
 		blocks[i] = anthropic.NewBetaTextBlock(formatMessage(m))
@@ -50,7 +49,7 @@ func formatMessage(m agent.Message) string {
 		html.EscapeString(m.Sender), m.Sent.UTC().Format(time.RFC3339), escapeText.Replace(m.Text))
 }
 
-func (c *Client) Complete(ctx context.Context, entries []history.Entry) (agent.Completion, error) {
+func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Completion, error) {
 	resp, err := c.api.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
 		Model:        model,
 		MaxTokens:    maxTokens,
