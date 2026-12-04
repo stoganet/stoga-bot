@@ -77,7 +77,7 @@ func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Com
 	case anthropic.BetaStopReasonMaxTokens, anthropic.BetaStopReasonModelContextWindowExceeded:
 		return agent.Completion{}, agent.ErrTruncated
 	default:
-		return agent.Completion{}, fmt.Errorf("unexpected stop reason %q", resp.StopReason)
+		return agent.Completion{}, fmt.Errorf("%w: stop reason %q", agent.ErrNoAnswer, resp.StopReason)
 	}
 
 	var texts []string

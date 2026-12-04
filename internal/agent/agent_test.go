@@ -466,6 +466,7 @@ func TestAnswerDropsMessagesThatCannotSucceed(t *testing.T) {
 	}{
 		{name: "refused", err: ErrRefused, wantCalls: []string{"a", "b"}},
 		{name: "cut off", err: ErrTruncated, wantCalls: []string{"a", "b"}},
+		{name: "no answer", err: ErrNoAnswer, wantCalls: []string{"a", "b"}},
 		{name: "temporary failure keeps them", err: errModel, wantCalls: []string{"a", "a|b"}},
 		{name: "delete fails", err: ErrRefused, deleteErr: errDelete, wantCalls: []string{"a", "a|b"}},
 	}

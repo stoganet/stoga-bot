@@ -23,6 +23,7 @@ var (
 	ErrBusy      = errors.New("thread is already answering")
 	ErrRefused   = errors.New("model refused to answer")
 	ErrTruncated = errors.New("model reply was cut off")
+	ErrNoAnswer  = errors.New("model gave no answer")
 )
 
 type Thread struct {
@@ -106,17 +107,17 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	completion, err := a.model.Complete(turnCtx, append(entries, prompt))
 	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancelStore()
+	if err == nil && (completion.Text == "" || len(completion.Entry) == 0) {
+		err = ErrNoAnswer
+	}
 	// Sending these again would fail the same way with every later message and block the thread for good.
-	if errors.Is(err, ErrRefused) || errors.Is(err, ErrTruncated) {
+	if errors.Is(err, ErrRefused) || errors.Is(err, ErrTruncated) || errors.Is(err, ErrNoAnswer) {
 		if derr := a.store.DeleteMessages(storeCtx, t, unsent); derr != nil {
 			return errors.Join(fmt.Errorf("complete: %w", err), fmt.Errorf("delete messages: %w", derr))
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("complete: %w", err)
-	}
-	if completion.Text == "" || len(completion.Entry) == 0 {
-		return errors.New("complete: completion has no text or no entry")
 	}
 	if err := a.store.AddEntries(storeCtx, t, unsent, prompt, completion.Entry); err != nil {
 		return fmt.Errorf("store history: %w", err)

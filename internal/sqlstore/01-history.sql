@@ -11,7 +11,7 @@ CREATE TABLE history_entries (
 CREATE INDEX history_entries_thread ON history_entries (room_id, root_id, id);
 
 CREATE TABLE history_messages (
-	event_id TEXT    PRIMARY KEY,
+	event_id TEXT    PRIMARY KEY CHECK (event_id <> ''),
 	room_id  TEXT    NOT NULL,
 	root_id  TEXT    NOT NULL,
 	sender   TEXT    NOT NULL,

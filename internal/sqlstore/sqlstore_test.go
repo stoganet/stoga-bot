@@ -315,3 +315,17 @@ func TestDeleteMessages(t *testing.T) {
 		t.Errorf("sent message rows = %d, want it kept", n)
 	}
 }
+
+func TestAddMessageRequiresEventID(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+
+	err := s.AddMessage(t.Context(), thread, message("", "x", 0))
+
+	if err == nil {
+		t.Fatal("AddMessage() error = nil, want an error for an empty event ID")
+	}
+	if got := unsent(t, s, thread); len(got) != 0 {
+		t.Errorf("unsent = %+v, want nothing stored", got)
+	}
+}
