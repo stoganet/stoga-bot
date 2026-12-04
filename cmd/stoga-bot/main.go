@@ -16,9 +16,9 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/stoganet/stoga-bot/internal/access"
-	"github.com/stoganet/stoga-bot/internal/bot"
 	"github.com/stoganet/stoga-bot/internal/config"
 	"github.com/stoganet/stoga-bot/internal/database"
+	"github.com/stoganet/stoga-bot/internal/handler"
 	"github.com/stoganet/stoga-bot/internal/matrix"
 )
 
@@ -78,7 +78,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		Password:           cfg.Password,
 		PickleKey:          cfg.PickleKey,
 		RecoveryPassphrase: cfg.RecoveryPassphrase,
-	}, db, bot.New(access.New(cfg.AdminUserID), time.Now()), log)
+	}, db, handler.New(access.New(cfg.AdminUserID), time.Now()), log)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

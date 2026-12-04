@@ -1,4 +1,4 @@
-package bot
+package handler
 
 import (
 	"testing"
@@ -30,9 +30,9 @@ func TestHandleInvite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			b := New(access.New(admin), started)
+			h := New(access.New(admin), started)
 
-			got := b.HandleInvite(t.Context(), matrix.Invite{RoomID: "!room:example.org", Inviter: tt.inviter})
+			got := h.HandleInvite(t.Context(), matrix.Invite{RoomID: "!room:example.org", Inviter: tt.inviter})
 
 			if got != tt.want {
 				t.Errorf("HandleInvite() = %v, want %v", got, tt.want)
@@ -41,7 +41,7 @@ func TestHandleInvite(t *testing.T) {
 	}
 }
 
-func TestHandleMessage(t *testing.T) {
+func TestHandleEvent(t *testing.T) {
 	t.Parallel()
 	after := started.Add(time.Second)
 	tests := []struct {
@@ -64,9 +64,9 @@ func TestHandleMessage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			b := New(access.New(admin), started)
+			h := New(access.New(admin), started)
 
-			got := b.HandleMessage(t.Context(), matrix.Message{
+			got := h.HandleEvent(t.Context(), matrix.Event{
 				RoomID:    "!room:example.org",
 				Sender:    tt.sender,
 				Sent:      tt.sent,
@@ -75,7 +75,7 @@ func TestHandleMessage(t *testing.T) {
 			})
 
 			if got != tt.want {
-				t.Errorf("HandleMessage() = %q, want %q", got, tt.want)
+				t.Errorf("HandleEvent() = %q, want %q", got, tt.want)
 			}
 		})
 	}

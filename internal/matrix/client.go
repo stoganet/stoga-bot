@@ -25,7 +25,7 @@ type Config struct {
 	RecoveryPassphrase string
 }
 
-type Message struct {
+type Event struct {
 	RoomID    id.RoomID
 	EventID   id.EventID
 	Sender    id.UserID
@@ -42,7 +42,7 @@ type Invite struct {
 // Handler methods can run concurrently: late-decrypted messages arrive outside the sync loop.
 type Handler interface {
 	HandleInvite(ctx context.Context, inv Invite) bool
-	HandleMessage(ctx context.Context, msg Message) string
+	HandleEvent(ctx context.Context, ev Event) string
 }
 
 type Client struct {
@@ -102,7 +102,7 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 			content.MsgType != event.MsgText || content.RelatesTo.GetReplaceID() != "" {
 			return
 		}
-		d.message(ctx, Message{
+		d.message(ctx, Event{
 			RoomID:    evt.RoomID,
 			EventID:   evt.ID,
 			Sender:    evt.Sender,
@@ -202,27 +202,27 @@ func (d *dispatcher) joinedAt(roomID id.RoomID, at time.Time) {
 	}
 }
 
-func (d *dispatcher) message(ctx context.Context, msg Message) {
-	l := d.log.With().Stringer("room_id", msg.RoomID).Stringer("event_id", msg.EventID).Stringer("sender", msg.Sender).Logger()
+func (d *dispatcher) message(ctx context.Context, ev Event) {
+	l := d.log.With().Stringer("room_id", ev.RoomID).Stringer("event_id", ev.EventID).Stringer("sender", ev.Sender).Logger()
 	d.mu.Lock()
-	joinedAt, ok := d.joined[msg.RoomID]
+	joinedAt, ok := d.joined[ev.RoomID]
 	d.mu.Unlock()
-	if ok && (joinedAt.IsZero() || msg.Sent.Before(joinedAt)) {
+	if ok && (joinedAt.IsZero() || ev.Sent.Before(joinedAt)) {
 		l.Info().Msg("message from before joining ignored")
 		return
 	}
-	reply := d.h.HandleMessage(ctx, msg)
+	reply := d.h.HandleEvent(ctx, ev)
 	if reply == "" {
 		l.Info().Msg("message ignored")
 		return
 	}
 	// mautrix shares a room session only when it is created, so a device verified later
 	// would never get it. A new session per reply goes to the devices verified now.
-	if err := d.store.RemoveOutboundGroupSession(ctx, msg.RoomID); err != nil {
+	if err := d.store.RemoveOutboundGroupSession(ctx, ev.RoomID); err != nil {
 		l.Error().Err(err).Msg("failed to reset room session")
 		return
 	}
-	if _, err := d.cli.SendNotice(ctx, msg.RoomID, reply); err != nil {
+	if _, err := d.cli.SendNotice(ctx, ev.RoomID, reply); err != nil {
 		l.Error().Err(err).Msg("failed to send reply")
 		return
 	}
