@@ -17,6 +17,11 @@ const (
 	sendTimeout = 30 * time.Second
 )
 
+var (
+	ErrRefused   = errors.New("model refused to answer")
+	ErrTruncated = errors.New("model reply was cut off")
+)
+
 // Message is what a person wrote. Sender comes from the chat event, never from the model.
 type Message struct {
 	Sender string
