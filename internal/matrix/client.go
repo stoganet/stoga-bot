@@ -84,7 +84,7 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 		return nil, fmt.Errorf("cross-signing: %w", err)
 	}
 
-	d := &dispatcher{cli: cli, store: mach.CryptoStore, h: h, log: log, joined: map[id.RoomID]time.Time{}}
+	d := &dispatcher{cli: cli, mach: mach, h: h, log: log, joined: map[id.RoomID]time.Time{}}
 	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
 		if evt.GetStateKey() != cli.UserID.String() {
 			return
@@ -163,10 +163,10 @@ func ensureCrossSigning(ctx context.Context, mach *crypto.OlmMachine, password, 
 }
 
 type dispatcher struct {
-	cli   *mautrix.Client
-	store crypto.Store
-	h     Handler
-	log   zerolog.Logger
+	cli  *mautrix.Client
+	mach *crypto.OlmMachine
+	h    Handler
+	log  zerolog.Logger
 
 	mu sync.Mutex
 	// joined holds the server time of the bot's join to each room it accepted this run, so the
@@ -216,15 +216,61 @@ func (d *dispatcher) message(ctx context.Context, ev Event) {
 		l.Info().Msg("message ignored")
 		return
 	}
-	// mautrix shares a room session only when it is created, so a device verified later
-	// would never get it. A new session per reply goes to the devices verified now.
-	if err := d.store.RemoveOutboundGroupSession(ctx, ev.RoomID); err != nil {
-		l.Error().Err(err).Msg("failed to reset room session")
-		return
+	missing, err := d.keyMissing(ctx, ev.RoomID)
+	if err != nil {
+		l.Warn().Err(err).Msg("failed to check room key, making a new one")
+	}
+	if err != nil || missing {
+		if err := d.mach.CryptoStore.RemoveOutboundGroupSession(ctx, ev.RoomID); err != nil {
+			// The old key may be held by a device that must not read the reply.
+			l.Error().Err(err).Msg("failed to reset room session")
+			return
+		}
 	}
 	if _, err := d.cli.SendNotice(ctx, ev.RoomID, reply); err != nil {
 		l.Error().Err(err).Msg("failed to send reply")
 		return
 	}
 	l.Info().Msg("replied")
+}
+
+// mautrix makes a new key when a device is added or removed, not when one is verified later.
+func (d *dispatcher) keyMissing(ctx context.Context, roomID id.RoomID) (bool, error) {
+	session, err := d.mach.CryptoStore.GetOutboundGroupSession(ctx, roomID)
+	if err != nil {
+		return false, fmt.Errorf("get room key: %w", err)
+	}
+	if session == nil {
+		return false, nil
+	}
+	members, err := d.cli.StateStore.GetRoomJoinedOrInvitedMembers(ctx, roomID)
+	if err != nil {
+		return false, fmt.Errorf("get members: %w", err)
+	}
+	for _, user := range members {
+		devices, err := d.mach.CryptoStore.GetDevices(ctx, user)
+		if err != nil {
+			return false, fmt.Errorf("get devices of %s: %w", user, err)
+		}
+		// nil means mautrix has not loaded the list yet. A new key makes it load the list and share.
+		if devices == nil {
+			return true, nil
+		}
+		for _, dev := range devices {
+			if user == d.cli.UserID && dev.DeviceID == d.cli.DeviceID {
+				continue
+			}
+			// A failed lookup counts as untrusted, as mautrix does when it shares the key.
+			trust, _ := d.mach.ResolveTrustContext(ctx, dev)
+			shared, err := d.mach.CryptoStore.IsOutboundGroupSessionShared(ctx, user, dev.IdentityKey, session.ID())
+			if err != nil {
+				return false, fmt.Errorf("check room key of %s: %w", dev.DeviceID, err)
+			}
+			// A device that is no longer trusted must not keep reading with the current key.
+			if trusted := trust >= d.mach.SendKeysMinTrust; trusted != shared {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
