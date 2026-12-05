@@ -15,7 +15,7 @@ const (
 	addTimeout = 10 * time.Second
 	// The model already answered and was paid for, so storing the turn gets its own deadline.
 	storeTimeout = 10 * time.Second
-	// Without it, a hanging send would keep the thread busy until ctx ends.
+	// The send outlives ctx, so without it a hanging send would keep the thread busy for good.
 	sendTimeout = 30 * time.Second
 )
 
@@ -122,7 +122,8 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	if err := a.store.AddEntries(storeCtx, t, unsent, prompt, completion.Entry); err != nil {
 		return fmt.Errorf("store history: %w", err)
 	}
-	sendCtx, cancelSend := context.WithTimeout(ctx, sendTimeout)
+	// The turn is stored as answered, so the reply must still reach the chat when shutdown starts.
+	sendCtx, cancelSend := context.WithTimeout(context.WithoutCancel(ctx), sendTimeout)
 	defer cancelSend()
 	if err := send(sendCtx, completion.Text); err != nil {
 		return fmt.Errorf("send reply: %w", err)
