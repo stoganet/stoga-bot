@@ -16,13 +16,18 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/stoganet/stoga-bot/internal/access"
+	"github.com/stoganet/stoga-bot/internal/agent"
+	"github.com/stoganet/stoga-bot/internal/claude"
 	"github.com/stoganet/stoga-bot/internal/config"
 	"github.com/stoganet/stoga-bot/internal/database"
 	"github.com/stoganet/stoga-bot/internal/handler"
 	"github.com/stoganet/stoga-bot/internal/matrix"
+	"github.com/stoganet/stoga-bot/internal/sqlstore"
 )
 
 var version = "dev"
+
+const agentTimeout = 5 * time.Minute
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -72,13 +77,22 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		}
 	}()
 
+	store, err := sqlstore.Open(ctx, db, log)
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("history store: %w", err)
+	}
+	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout)
+
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,
 		UserID:             cfg.UserID,
 		Password:           cfg.Password,
 		PickleKey:          cfg.PickleKey,
 		RecoveryPassphrase: cfg.RecoveryPassphrase,
-	}, db, handler.New(access.New(cfg.AdminUserID), time.Now(), log), log)
+	}, db, handler.New(access.New(cfg.AdminUserID), time.Now(), a, log), log)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
