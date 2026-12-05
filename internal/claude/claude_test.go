@@ -14,7 +14,6 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
-	"github.com/stoganet/stoga-bot/internal/history"
 )
 
 const apiKey = "sk-ant-test-secret"
@@ -81,7 +80,7 @@ func TestEncode(t *testing.T) {
 func TestCompleteRequest(t *testing.T) {
 	t.Parallel()
 	c, req, body := newServer(t, http.StatusOK, reply("end_turn", `[{"type":"text","text":"ok"}]`))
-	entries := []history.Entry{
+	entries := []agent.Entry{
 		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"hi"}]}`),
 		json.RawMessage(`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"sig"},{"type":"text","text":"hello"}]}`),
 		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"again"}]}`),
@@ -166,7 +165,7 @@ func TestCompleteStopReasons(t *testing.T) {
 		{name: "refusal", stopReason: "refusal", want: agent.ErrRefused},
 		{name: "max tokens", stopReason: "max_tokens", want: agent.ErrTruncated},
 		{name: "context window exceeded", stopReason: "model_context_window_exceeded", want: agent.ErrTruncated},
-		{name: "unexpected stop reason", stopReason: "pause_turn"},
+		{name: "unexpected stop reason", stopReason: "pause_turn", want: agent.ErrNoAnswer},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,11 +177,8 @@ func TestCompleteStopReasons(t *testing.T) {
 			if err == nil || len(got.Entry) != 0 {
 				t.Fatalf("Complete() = %+v, %v; want an error and no entry", got, err)
 			}
-			if tt.want != nil && !errors.Is(err, tt.want) {
+			if !errors.Is(err, tt.want) {
 				t.Errorf("error = %v, want %v", err, tt.want)
-			}
-			if tt.want == nil && (errors.Is(err, agent.ErrRefused) || errors.Is(err, agent.ErrTruncated)) {
-				t.Errorf("error = %v, want a plain error", err)
 			}
 		})
 	}
