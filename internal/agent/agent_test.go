@@ -501,3 +501,26 @@ func TestAnswerDropsMessagesThatCannotSucceed(t *testing.T) {
 		})
 	}
 }
+
+func TestAnswerSendsReplyWhenShutdownStarts(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	e := setup(func(c context.Context, entries []Entry) (Completion, error) {
+		cancel()
+		return echo(c, entries)
+	})
+
+	send := func(c context.Context, text string) error {
+		if _, ok := c.Deadline(); !ok {
+			t.Error("send ctx has no deadline")
+		}
+		return e.send(c, text)
+	}
+
+	err := e.agent.Answer(ctx, thread, Message{EventID: "$event1", Sender: "alice", Text: "hi", Sent: sentAt}, send)
+	if err != nil {
+		t.Fatalf("Answer() error = %v", err)
+	}
+
+	e.check(t, []string{"re: hi"}, []string{"user:hi", "assistant:re: hi"}, nil)
+}

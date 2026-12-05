@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
@@ -242,4 +244,51 @@ func TestReplyGoesIntoThread(t *testing.T) {
 	}
 }
 
-// The returned channel gets each typing notice the homeserver receives, in order.
+func TestRoomLockStopsWaitingWhenCtxEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var k roomKeys
+		unlock, err := k.lock(t.Context(), "!busy:example.org")
+		if err != nil {
+			t.Fatalf("lock() error = %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := k.lock(ctx, "!busy:example.org"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("lock() on a held room error = %v, want %v", err, context.DeadlineExceeded)
+		}
+		unlockOther, err := k.lock(t.Context(), "!other:example.org")
+		if err != nil {
+			t.Fatalf("lock() on another room error = %v", err)
+		}
+		unlockOther()
+
+		unlock()
+		unlock, err = k.lock(t.Context(), "!busy:example.org")
+		if err != nil {
+			t.Fatalf("lock() after unlock error = %v", err)
+		}
+		unlock()
+	})
+}
+
+func TestReplyStopsWaitingForRoomLock(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		keys := &roomKeys{}
+		unlock, err := keys.lock(t.Context(), "!room:example.org")
+		if err != nil {
+			t.Fatalf("lock() error = %v", err)
+		}
+		defer unlock()
+		// No client: a Reply that went on to refresh or send would panic.
+		r := replier{keys: keys, ev: Event{RoomID: "!room:example.org"}}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := r.Reply(ctx, "hi"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Reply() error = %v, want %v", err, context.DeadlineExceeded)
+		}
+	})
+}
