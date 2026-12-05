@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/exsync"
@@ -21,7 +22,11 @@ type replier struct {
 
 func (r replier) Reply(ctx context.Context, text string) error {
 	roomID := r.ev.RoomID
-	defer r.keys.lock(roomID)()
+	unlock, err := r.keys.lock(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := r.keys.refresh(ctx, roomID); err != nil {
 		return err
 	}
@@ -46,12 +51,27 @@ type roomKeys struct {
 	mach *crypto.OlmMachine
 	log  zerolog.Logger
 	// locks keep one reply's refresh from removing the key another reply in the room is encrypting with.
-	locks exsync.KeyedMutex[id.RoomID]
+	// The map only grows, but the bot is in few rooms.
+	mu    sync.Mutex
+	locks map[id.RoomID]exsync.ChanMutex
 }
 
-// lock holds the room until unlock is called. Hold it from refresh until the message is sent.
-func (k *roomKeys) lock(roomID id.RoomID) (unlock func()) {
-	return k.locks.WithLock(roomID)
+// lock holds the room until unlock is called, or returns ctx's error if ctx ends first. Hold it from refresh until the message is sent.
+func (k *roomKeys) lock(ctx context.Context, roomID id.RoomID) (unlock func(), err error) {
+	k.mu.Lock()
+	l, ok := k.locks[roomID]
+	if !ok {
+		if k.locks == nil {
+			k.locks = map[id.RoomID]exsync.ChanMutex{}
+		}
+		l = exsync.NewChanMutex()
+		k.locks[roomID] = l
+	}
+	k.mu.Unlock()
+	if !l.Lock(ctx) {
+		return nil, fmt.Errorf("wait for room lock: %w", ctx.Err())
+	}
+	return l.Unlock, nil
 }
 
 // refresh removes the room's key when the wrong devices hold it, so the next message makes a new one.
