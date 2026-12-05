@@ -63,6 +63,31 @@ func TestTypingSharedInRoom(t *testing.T) {
 	})
 }
 
+func TestTypingOutlivesFirstCallersContext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		n, notices := newTestTyping(t)
+		ctxA, cancelA := context.WithCancel(t.Context())
+
+		stopA := n.start(ctxA, room)
+		stopB := n.start(t.Context(), room)
+		started := received(notices)
+		cancelA()
+		synctest.Sleep(typingRefresh)
+		afterCancel := received(notices)
+		stopA()
+		stopB()
+		n.wait()
+
+		if want := []bool{true}; !slices.Equal(started, want) {
+			t.Errorf("notices at start = %v, want %v", started, want)
+		}
+		if want := []bool{true}; !slices.Equal(afterCancel, want) {
+			t.Errorf("notices after first caller's ctx ended = %v, want %v (still refreshing)", afterCancel, want)
+		}
+	})
+}
+
 func TestTypingRefreshes(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

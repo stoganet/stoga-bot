@@ -57,7 +57,8 @@ func (n *typingNotices) start(ctx context.Context, roomID id.RoomID) (stop func(
 }
 
 func (n *typingNotices) run(ctx context.Context, roomID id.RoomID, prev *roomTyping) *roomTyping {
-	ctx, cancel := context.WithCancel(ctx)
+	// The loop is shared by the room, so only the last stop ends it, not the first caller's ctx.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	t := &roomTyping{cancel: cancel, done: make(chan struct{})}
 	n.wg.Go(func() {
 		defer close(t.done)
