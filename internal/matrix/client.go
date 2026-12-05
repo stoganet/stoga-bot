@@ -102,7 +102,11 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 
 // Run syncs until ctx ends, then waits for running handlers.
 func (c *Client) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	err := c.cli.SyncWithContext(ctx)
+	// Handlers get the sync ctx, and a sync error does not end it.
+	cancel()
 	c.d.mu.Lock()
 	c.d.closed = true
 	c.d.mu.Unlock()
