@@ -86,7 +86,7 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 	cli.Crypto = helper
 	mach := helper.Machine()
 	mach.SendKeysMinTrust = id.TrustStateCrossSignedTOFU
-	if err := ensureCrossSigning(ctx, mach, cfg.Password, cfg.RecoveryPassphrase, log); err != nil {
+	if err := ensureCrossSigning(ctx, olmCrossSigning{mach: mach}, cfg.Password, cfg.RecoveryPassphrase, log); err != nil {
 		return nil, fmt.Errorf("cross-signing: %w", err)
 	}
 
