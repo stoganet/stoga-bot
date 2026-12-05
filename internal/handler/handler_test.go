@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"context"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/stoganet/stoga-bot/internal/access"
@@ -30,7 +33,7 @@ func TestHandleInvite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			h := New(access.New(admin), started)
+			h := New(access.New(admin), started, zerolog.Nop())
 
 			got := h.HandleInvite(t.Context(), matrix.Invite{RoomID: "!room:example.org", Inviter: tt.inviter})
 
@@ -64,9 +67,10 @@ func TestHandleEvent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			h := New(access.New(admin), started)
+			h := New(access.New(admin), started, zerolog.Nop())
 
-			got := h.HandleEvent(t.Context(), matrix.Event{
+			r := &recordingReplier{}
+			h.HandleEvent(t.Context(), r, matrix.Event{
 				RoomID:    "!room:example.org",
 				Sender:    tt.sender,
 				Sent:      tt.sent,
@@ -74,9 +78,24 @@ func TestHandleEvent(t *testing.T) {
 				Verified:  tt.verified,
 			})
 
-			if got != tt.want {
-				t.Errorf("HandleEvent() = %q, want %q", got, tt.want)
+			var want []string
+			if tt.want != "" {
+				want = []string{tt.want}
+			}
+			if !slices.Equal(r.replies, want) {
+				t.Errorf("replies = %q, want %q", r.replies, want)
 			}
 		})
 	}
 }
+
+type recordingReplier struct {
+	replies []string
+}
+
+func (r *recordingReplier) Reply(_ context.Context, text string) error {
+	r.replies = append(r.replies, text)
+	return nil
+}
+
+func (r *recordingReplier) Typing(context.Context) func() { return func() {} }

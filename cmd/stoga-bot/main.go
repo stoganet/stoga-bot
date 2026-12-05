@@ -78,7 +78,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		Password:           cfg.Password,
 		PickleKey:          cfg.PickleKey,
 		RecoveryPassphrase: cfg.RecoveryPassphrase,
-	}, db, handler.New(access.New(cfg.AdminUserID), time.Now()), log)
+	}, db, handler.New(access.New(cfg.AdminUserID), time.Now(), log), log)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
