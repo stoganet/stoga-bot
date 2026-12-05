@@ -2,11 +2,16 @@ package matrix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -26,9 +31,8 @@ type recordingHandler struct {
 
 func (h *recordingHandler) HandleInvite(context.Context, Invite) bool { return true }
 
-func (h *recordingHandler) HandleEvent(_ context.Context, ev Event) string {
+func (h *recordingHandler) HandleEvent(_ context.Context, _ Replier, ev Event) {
 	h.got = append(h.got, ev)
-	return ""
 }
 
 func TestDispatcherSkipsHistory(t *testing.T) {
@@ -78,7 +82,10 @@ type replyHandler struct{}
 
 func (replyHandler) HandleInvite(context.Context, Invite) bool { return true }
 
-func (replyHandler) HandleEvent(context.Context, Event) string { return "hi" }
+func (replyHandler) HandleEvent(ctx context.Context, r Replier, _ Event) {
+	// The tests check what reached the homeserver, not the error.
+	_ = r.Reply(ctx, "hi")
+}
 
 type failingReset struct{ *crypto.MemoryStore }
 
@@ -248,4 +255,207 @@ func TestDispatcherTreatsFailedTrustLookupAsUntrusted(t *testing.T) {
 	if after, err := store.GetOutboundGroupSession(t.Context(), room); err != nil || after == nil {
 		t.Errorf("room key = %v, %v; want kept", after, err)
 	}
+}
+
+func TestToEvent(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		content    event.MessageEventContent
+		wantThread id.EventID
+		wantText   string
+	}{
+		{name: "outside a thread", content: event.MessageEventContent{MsgType: event.MsgText, Body: "hello"}, wantThread: "$msg", wantText: "hello"},
+		{name: "in a thread", content: event.MessageEventContent{
+			MsgType:   event.MsgText,
+			Body:      "hello",
+			RelatesTo: (&event.RelatesTo{}).SetThread("$root", "$prev"),
+		}, wantThread: "$root", wantText: "hello"},
+		{name: "reply outside a thread", content: event.MessageEventContent{
+			MsgType:       event.MsgText,
+			Body:          "> <@alice:example.org> earlier\n\nhello",
+			Format:        event.FormatHTML,
+			FormattedBody: "<mx-reply>earlier</mx-reply>hello",
+			RelatesTo:     (&event.RelatesTo{}).SetReplyTo("$earlier"),
+		}, wantThread: "$msg", wantText: "hello"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			evt := &event.Event{RoomID: room, ID: "$msg", Sender: alice}
+
+			got := toEvent(evt, &tt.content)
+
+			if got.ThreadID != tt.wantThread || got.Text != tt.wantText {
+				t.Errorf("toEvent() thread, text = %q, %q; want %q, %q", got.ThreadID, got.Text, tt.wantThread, tt.wantText)
+			}
+		})
+	}
+}
+
+func TestReplyGoesIntoThread(t *testing.T) {
+	t.Parallel()
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/send/m.room.message/") {
+			var err error
+			if body, err = io.ReadAll(r.Body); err != nil {
+				t.Error(err)
+			}
+		}
+		_, _ = w.Write([]byte(`{"event_id":"$reply"}`))
+	}))
+	t.Cleanup(srv.Close)
+	cli, err := mautrix.NewClient(srv.URL, bot, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.StateStore = mautrix.NewMemoryStateStore()
+	log := zerolog.Nop()
+	store := crypto.NewMemoryStore(nil)
+	mach := crypto.NewOlmMachine(cli, &log, store, cli.StateStore.(crypto.StateStore))
+	r := replier{d: &dispatcher{cli: cli, mach: mach, log: log}, ev: Event{RoomID: room, EventID: "$msg", ThreadID: "$root"}}
+
+	if err := r.Reply(t.Context(), "hi"); err != nil {
+		t.Fatal(err)
+	}
+
+	var got event.MessageEventContent
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode sent event %q: %v", body, err)
+	}
+	if got.MsgType != event.MsgNotice || got.Body != "hi" {
+		t.Errorf("sent %s %q, want notice %q", got.MsgType, got.Body, "hi")
+	}
+	if root, to := got.RelatesTo.GetThreadParent(), got.RelatesTo.GetReplyTo(); root != "$root" || to != "$msg" {
+		t.Errorf("sent into thread %q replying to %q, want thread $root replying to $msg", root, to)
+	}
+}
+
+// The returned channel gets each typing notice the homeserver receives, in order.
+// Call it inside a synctest bubble.
+func newTypingRoom(t *testing.T) (*dispatcher, chan bool) {
+	t.Helper()
+	notices := make(chan bool, 10)
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req mautrix.ReqTyping
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		notices <- req.Typing
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	// Client sets srv.URL.
+	httpClient := srv.Client()
+	cli, err := mautrix.NewClient(srv.URL, bot, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Client = httpClient
+	return &dispatcher{cli: cli, log: zerolog.New(zerolog.NewTestWriter(t)), typing: map[id.RoomID]*typing{}}, notices
+}
+
+// received returns the notices that reached the homeserver so far.
+func received(notices chan bool) []bool {
+	synctest.Wait()
+	var got []bool
+	for {
+		select {
+		case n := <-notices:
+			got = append(got, n)
+		default:
+			return got
+		}
+	}
+}
+
+func TestTypingSharedInRoom(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d, notices := newTypingRoom(t)
+		r := replier{d: d, ev: Event{RoomID: room}}
+
+		stopA := r.Typing(t.Context())
+		stopB := r.Typing(t.Context())
+		started := received(notices)
+		stopA()
+		stopA()
+		afterA := received(notices)
+		stopB()
+		d.wg.Wait()
+		afterB := received(notices)
+
+		if want := []bool{true}; !slices.Equal(started, want) {
+			t.Errorf("notices at start = %v, want %v", started, want)
+		}
+		if len(afterA) != 0 {
+			t.Errorf("notices while another handler still answers = %v, want none", afterA)
+		}
+		if want := []bool{false}; !slices.Equal(afterB, want) {
+			t.Errorf("notices after last stop = %v, want %v", afterB, want)
+		}
+	})
+}
+
+func TestTypingRefreshes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d, notices := newTypingRoom(t)
+		r := replier{d: d, ev: Event{RoomID: room}}
+
+		stop := r.Typing(t.Context())
+		time.Sleep(typingRefresh)
+		got := received(notices)
+		stop()
+		d.wg.Wait()
+
+		if want := []bool{true, true}; !slices.Equal(got, want) {
+			t.Errorf("notices after %v = %v, want %v", typingRefresh, got, want)
+		}
+	})
+}
+
+func TestTypingRestartAfterStop(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d, notices := newTypingRoom(t)
+		r := replier{d: d, ev: Event{RoomID: room}}
+
+		stop := r.Typing(t.Context())
+		synctest.Wait()
+		stop()
+		stop = r.Typing(t.Context())
+		synctest.Wait()
+		stop()
+		d.wg.Wait()
+
+		if got, want := received(notices), []bool{true, false, true, false}; !slices.Equal(got, want) {
+			t.Errorf("typing notices = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestDispatcherStartsNothingAfterClose(t *testing.T) {
+	t.Parallel()
+	d := &dispatcher{closed: true}
+	var ran atomic.Bool
+
+	d.start(func() { ran.Store(true) })
+	d.wg.Wait()
+
+	if ran.Load() {
+		t.Error("handler started after Run stopped waiting")
+	}
+}
+
+type panicHandler struct{ replyHandler }
+
+func (panicHandler) HandleEvent(context.Context, Replier, Event) { panic("bug") }
+
+func TestDispatcherSurvivesHandlerPanic(t *testing.T) {
+	t.Parallel()
+	d := &dispatcher{h: panicHandler{}, log: zerolog.Nop()}
+
+	d.start(func() { d.message(t.Context(), Event{RoomID: room}) })
+	d.wg.Wait()
 }

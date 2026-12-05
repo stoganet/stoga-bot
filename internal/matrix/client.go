@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
+	"go.mau.fi/util/exsync"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
@@ -26,9 +28,12 @@ type Config struct {
 }
 
 type Event struct {
-	RoomID    id.RoomID
-	EventID   id.EventID
+	RoomID  id.RoomID
+	EventID id.EventID
+	// ThreadID is the thread's root event. A message outside a thread starts a thread rooted at itself.
+	ThreadID  id.EventID
 	Sender    id.UserID
+	Text      string
 	Sent      time.Time
 	Encrypted bool
 	Verified  bool
@@ -39,14 +44,20 @@ type Invite struct {
 	Inviter id.UserID
 }
 
-// Handler methods can run concurrently: late-decrypted messages arrive outside the sync loop.
+type Replier interface {
+	Reply(ctx context.Context, text string) error
+	Typing(ctx context.Context) (stop func())
+}
+
 type Handler interface {
 	HandleInvite(ctx context.Context, inv Invite) bool
-	HandleEvent(ctx context.Context, ev Event) string
+	// HandleEvent runs off the sync loop, so it may take its time.
+	HandleEvent(ctx context.Context, r Replier, ev Event)
 }
 
 type Client struct {
 	cli *mautrix.Client
+	d   *dispatcher
 }
 
 func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log zerolog.Logger) (*Client, error) {
@@ -84,7 +95,7 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 		return nil, fmt.Errorf("cross-signing: %w", err)
 	}
 
-	d := &dispatcher{cli: cli, mach: mach, h: h, log: log, joined: map[id.RoomID]time.Time{}}
+	d := &dispatcher{cli: cli, mach: mach, h: h, log: log, joined: map[id.RoomID]time.Time{}, typing: map[id.RoomID]*typing{}}
 	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
 		if evt.GetStateKey() != cli.UserID.String() {
 			return
@@ -102,21 +113,37 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 			content.MsgType != event.MsgText || content.RelatesTo.GetReplaceID() != "" {
 			return
 		}
-		d.message(ctx, Event{
-			RoomID:    evt.RoomID,
-			EventID:   evt.ID,
-			Sender:    evt.Sender,
-			Sent:      time.UnixMilli(evt.Timestamp),
-			Encrypted: evt.Mautrix.EventSource&event.SourceDecrypted != 0,
-			Verified:  !evt.Mautrix.ForwardedKeys && evt.Mautrix.TrustState >= id.TrustStateCrossSignedTOFU,
-		})
+		d.start(func() { d.message(ctx, toEvent(evt, content)) })
 	})
 
-	return &Client{cli: cli}, nil
+	return &Client{cli: cli, d: d}, nil
 }
 
+func toEvent(evt *event.Event, content *event.MessageEventContent) Event {
+	content.RemoveReplyFallback()
+	thread := content.RelatesTo.GetThreadParent()
+	if thread == "" {
+		thread = evt.ID
+	}
+	return Event{
+		RoomID:    evt.RoomID,
+		EventID:   evt.ID,
+		ThreadID:  thread,
+		Sender:    evt.Sender,
+		Text:      content.Body,
+		Sent:      time.UnixMilli(evt.Timestamp),
+		Encrypted: evt.Mautrix.EventSource&event.SourceDecrypted != 0,
+		Verified:  !evt.Mautrix.ForwardedKeys && evt.Mautrix.TrustState >= id.TrustStateCrossSignedTOFU,
+	}
+}
+
+// Run syncs until ctx ends, then waits for running handlers.
 func (c *Client) Run(ctx context.Context) error {
 	err := c.cli.SyncWithContext(ctx)
+	c.d.mu.Lock()
+	c.d.closed = true
+	c.d.mu.Unlock()
+	c.d.wg.Wait()
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -167,11 +194,25 @@ type dispatcher struct {
 	mach *crypto.OlmMachine
 	h    Handler
 	log  zerolog.Logger
+	wg   sync.WaitGroup
+	// sending keeps one reply's room-key reset from removing the key another reply is encrypting with.
+	sending exsync.KeyedMutex[id.RoomID]
 
-	mu sync.Mutex
+	mu     sync.Mutex
+	closed bool
 	// joined holds the server time of the bot's join to each room it accepted this run, so the
 	// room's backlog is skipped. A zero time means the join event has not arrived yet.
 	joined map[id.RoomID]time.Time
+	typing map[id.RoomID]*typing
+}
+
+// Late-decrypted messages arrive outside the sync loop, so they can come after Run stopped waiting.
+func (d *dispatcher) start(f func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.closed {
+		d.wg.Go(f)
+	}
 }
 
 func (d *dispatcher) invite(ctx context.Context, inv Invite) {
@@ -204,6 +245,12 @@ func (d *dispatcher) joinedAt(roomID id.RoomID, at time.Time) {
 
 func (d *dispatcher) message(ctx context.Context, ev Event) {
 	l := d.log.With().Stringer("room_id", ev.RoomID).Stringer("event_id", ev.EventID).Stringer("sender", ev.Sender).Logger()
+	// One bad message must not stop the bot, as net/http does for one bad request.
+	defer func() {
+		if p := recover(); p != nil {
+			l.Error().Any("panic", p).Bytes("stack", debug.Stack()).Msg("handler panicked")
+		}
+	}()
 	d.mu.Lock()
 	joinedAt, ok := d.joined[ev.RoomID]
 	d.mu.Unlock()
@@ -211,27 +258,106 @@ func (d *dispatcher) message(ctx context.Context, ev Event) {
 		l.Info().Msg("message from before joining ignored")
 		return
 	}
-	reply := d.h.HandleEvent(ctx, ev)
-	if reply == "" {
-		l.Info().Msg("message ignored")
-		return
-	}
-	missing, err := d.keyMissing(ctx, ev.RoomID)
+	d.h.HandleEvent(ctx, replier{d: d, ev: ev}, ev)
+}
+
+type replier struct {
+	d  *dispatcher
+	ev Event
+}
+
+func (r replier) Reply(ctx context.Context, text string) error {
+	d, roomID := r.d, r.ev.RoomID
+	defer d.sending.WithLock(roomID)()
+	missing, err := d.keyMissing(ctx, roomID)
 	if err != nil {
-		l.Warn().Err(err).Msg("failed to check room key, making a new one")
+		d.log.Warn().Err(err).Stringer("room_id", roomID).Msg("failed to check room key, making a new one")
 	}
 	if err != nil || missing {
-		if err := d.mach.CryptoStore.RemoveOutboundGroupSession(ctx, ev.RoomID); err != nil {
+		if err := d.mach.CryptoStore.RemoveOutboundGroupSession(ctx, roomID); err != nil {
 			// The old key may be held by a device that must not read the reply.
-			l.Error().Err(err).Msg("failed to reset room session")
-			return
+			return fmt.Errorf("reset room key: %w", err)
 		}
 	}
-	if _, err := d.cli.SendNotice(ctx, ev.RoomID, reply); err != nil {
-		l.Error().Err(err).Msg("failed to send reply")
-		return
+	content := &event.MessageEventContent{
+		MsgType:   event.MsgNotice,
+		Body:      text,
+		RelatesTo: (&event.RelatesTo{}).SetThread(r.ev.ThreadID, r.ev.EventID),
 	}
-	l.Info().Msg("replied")
+	if _, err := d.cli.SendMessageEvent(ctx, roomID, event.EventMessage, content); err != nil {
+		return fmt.Errorf("send: %w", err)
+	}
+	return nil
+}
+
+func (r replier) Typing(ctx context.Context) func() {
+	return r.d.startTyping(ctx, r.ev.RoomID)
+}
+
+const (
+	typingTimeout = 30 * time.Second
+	typingRefresh = 20 * time.Second
+	// Clearing the notice runs after ctx ends, so it needs its own deadline.
+	typingClearTimeout = 5 * time.Second
+)
+
+// typing is one room's typing notice, shared by every handler answering in that room.
+type typing struct {
+	users  int
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (d *dispatcher) startTyping(ctx context.Context, roomID id.RoomID) func() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t := d.typing[roomID]
+	if t == nil || t.users == 0 {
+		var prev chan struct{}
+		if t != nil {
+			prev = t.done
+		}
+		tctx, cancel := context.WithCancel(ctx)
+		t = &typing{cancel: cancel, done: make(chan struct{})}
+		d.typing[roomID] = t
+		d.wg.Go(func() {
+			defer close(t.done)
+			// Waiting keeps the previous notice's clear from landing after this one starts.
+			if prev != nil {
+				<-prev
+			}
+			d.keepTyping(tctx, roomID)
+		})
+	}
+	t.users++
+	return sync.OnceFunc(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if t.users--; t.users == 0 {
+			t.cancel()
+		}
+	})
+}
+
+func (d *dispatcher) keepTyping(ctx context.Context, roomID id.RoomID) {
+	l := d.log.With().Stringer("room_id", roomID).Logger()
+	tick := time.NewTicker(typingRefresh)
+	defer tick.Stop()
+	for {
+		if _, err := d.cli.UserTyping(ctx, roomID, true, typingTimeout); err != nil && ctx.Err() == nil {
+			l.Warn().Err(err).Msg("failed to send typing notice")
+		}
+		select {
+		case <-ctx.Done():
+			clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), typingClearTimeout)
+			defer cancel()
+			if _, err := d.cli.UserTyping(clearCtx, roomID, false, 0); err != nil {
+				l.Warn().Err(err).Msg("failed to clear typing notice")
+			}
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // mautrix makes a new key when a device is added or removed, not when one is verified later.
