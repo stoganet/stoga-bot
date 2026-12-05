@@ -10,7 +10,6 @@ import (
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto/cryptohelper"
-	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
 
@@ -96,25 +95,7 @@ func Open(ctx context.Context, cfg Config, db *dbutil.Database, h Handler, log z
 	}, log)
 	keys := &roomKeys{cli: cli, mach: mach, log: log}
 	d := &dispatcher{cli: cli, h: h, log: log, keys: keys, typing: typing, joined: map[id.RoomID]time.Time{}}
-	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
-		if evt.GetStateKey() != cli.UserID.String() {
-			return
-		}
-		switch membership := evt.Content.AsMember().Membership; {
-		case evt.Mautrix.EventSource&event.SourceInvite != 0 && membership == event.MembershipInvite:
-			d.invite(ctx, Invite{RoomID: evt.RoomID, Inviter: evt.Sender})
-		case evt.Mautrix.EventSource&event.SourceJoin != 0 && membership == event.MembershipJoin:
-			d.joinedAt(evt.RoomID, time.UnixMilli(evt.Timestamp))
-		}
-	})
-	syncer.OnEventType(event.EventMessage, func(ctx context.Context, evt *event.Event) {
-		content := evt.Content.AsMessage()
-		if evt.Mautrix.EventSource&event.SourceLeave != 0 || evt.Sender == cli.UserID ||
-			content.MsgType != event.MsgText || content.RelatesTo.GetReplaceID() != "" {
-			return
-		}
-		d.start(func() { d.message(ctx, toEvent(evt, content)) })
-	})
+	d.listen(syncer)
 
 	return &Client{cli: cli, d: d}, nil
 }

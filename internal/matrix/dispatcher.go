@@ -27,6 +27,28 @@ type dispatcher struct {
 	joined map[id.RoomID]time.Time
 }
 
+func (d *dispatcher) listen(syncer *mautrix.DefaultSyncer) {
+	syncer.OnEventType(event.StateMember, func(ctx context.Context, evt *event.Event) {
+		if evt.GetStateKey() != d.cli.UserID.String() {
+			return
+		}
+		switch membership := evt.Content.AsMember().Membership; {
+		case evt.Mautrix.EventSource&event.SourceInvite != 0 && membership == event.MembershipInvite:
+			d.invite(ctx, Invite{RoomID: evt.RoomID, Inviter: evt.Sender})
+		case evt.Mautrix.EventSource&event.SourceJoin != 0 && membership == event.MembershipJoin:
+			d.joinedAt(evt.RoomID, time.UnixMilli(evt.Timestamp))
+		}
+	})
+	syncer.OnEventType(event.EventMessage, func(ctx context.Context, evt *event.Event) {
+		content := evt.Content.AsMessage()
+		if evt.Mautrix.EventSource&event.SourceLeave != 0 || evt.Sender == d.cli.UserID ||
+			content.MsgType != event.MsgText || content.RelatesTo.GetReplaceID() != "" {
+			return
+		}
+		d.start(func() { d.message(ctx, toEvent(evt, content)) })
+	})
+}
+
 // Late-decrypted messages arrive outside the sync loop, so they can come after Run stopped waiting.
 func (d *dispatcher) start(f func()) {
 	d.mu.Lock()
