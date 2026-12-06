@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -10,15 +11,18 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/rs/zerolog"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
 )
 
 const (
 	model     = anthropic.ModelClaudeSonnet5_5
-	maxTokens = 16000
-	system    = "You are stoga-bot, a chat assistant for Stoganet users in Matrix. Each user turn holds one or more messages, each wrapped in a <message> tag with its sender and time; answer them together. Keep replies short and in plain text."
+	maxTokens = 4000
 )
+
+//go:embed system.md
+var system string
 
 type Client struct {
 	api anthropic.Client
@@ -50,6 +54,7 @@ func formatMessage(m agent.Message) string {
 }
 
 func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Completion, error) {
+	start := time.Now()
 	resp, err := c.api.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
 		Model:        model,
 		MaxTokens:    maxTokens,
@@ -70,6 +75,12 @@ func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Com
 	if err != nil {
 		return agent.Completion{}, fmt.Errorf("create message: %w", err)
 	}
+	zerolog.Ctx(ctx).Info().
+		Str("model", string(resp.Model)).
+		Str("stop_reason", string(resp.StopReason)).
+		RawJSON("usage", []byte(resp.Usage.RawJSON())).
+		Dur("duration", time.Since(start)).
+		Msg("model answered")
 	switch resp.StopReason {
 	case anthropic.BetaStopReasonEndTurn:
 	case anthropic.BetaStopReasonRefusal:

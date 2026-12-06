@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -17,6 +19,9 @@ const (
 	replyPlaintext  = "I only answer in encrypted rooms."
 	replyRefused    = "I can't help with that."
 	replyFailed     = "Something went wrong."
+	replyTooLong    = "That message is too long."
+
+	maxMessageChars = 4000
 )
 
 type Agent interface {
@@ -44,6 +49,10 @@ func (h Handler) HandleEvent(ctx context.Context, r matrix.Replier, ev matrix.Ev
 		l.Info().Msg("message ignored")
 		return
 	}
+	if strings.TrimSpace(ev.Text) == "" {
+		l.Info().Msg("empty message ignored")
+		return
+	}
 	if notice := gate(ev); notice != "" {
 		h.reply(ctx, r, l, notice)
 		return
@@ -54,10 +63,12 @@ func (h Handler) HandleEvent(ctx context.Context, r matrix.Replier, ev matrix.Ev
 func (h Handler) answer(ctx context.Context, r matrix.Replier, l zerolog.Logger, ev matrix.Event) {
 	stop := r.Typing(ctx)
 	defer stop()
-	err := h.agent.Answer(ctx,
+	start := time.Now()
+	err := h.agent.Answer(l.WithContext(ctx),
 		agent.Thread{RoomID: ev.RoomID.String(), RootID: ev.ThreadID.String()},
 		agent.Message{EventID: ev.EventID.String(), Sender: ev.Sender.String(), Text: ev.Text, Sent: ev.Sent},
 		r.Reply)
+	l = l.With().Dur("duration", time.Since(start)).Logger()
 	switch {
 	case err == nil:
 		l.Info().Msg("answered")
@@ -90,6 +101,8 @@ func gate(ev matrix.Event) string {
 		return replyPlaintext
 	case !ev.Verified:
 		return replyUnverified
+	case utf8.RuneCountInString(ev.Text) > maxMessageChars:
+		return replyTooLong
 	default:
 		return ""
 	}
