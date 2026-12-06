@@ -54,10 +54,12 @@ func (h Handler) HandleEvent(ctx context.Context, r matrix.Replier, ev matrix.Ev
 func (h Handler) answer(ctx context.Context, r matrix.Replier, l zerolog.Logger, ev matrix.Event) {
 	stop := r.Typing(ctx)
 	defer stop()
-	err := h.agent.Answer(ctx,
+	start := time.Now()
+	err := h.agent.Answer(l.WithContext(ctx),
 		agent.Thread{RoomID: ev.RoomID.String(), RootID: ev.ThreadID.String()},
 		agent.Message{EventID: ev.EventID.String(), Sender: ev.Sender.String(), Text: ev.Text, Sent: ev.Sent},
 		r.Reply)
+	l = l.With().Dur("duration", time.Since(start)).Logger()
 	switch {
 	case err == nil:
 		l.Info().Msg("answered")

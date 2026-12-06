@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/rs/zerolog"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
 )
@@ -205,5 +207,43 @@ func TestSystemPromptIsEmbedded(t *testing.T) {
 	t.Parallel()
 	if !strings.HasPrefix(system, "You are stoga-bot") {
 		t.Errorf("system prompt starts with %q, want the embedded system.md", system[:min(len(system), 40)])
+	}
+}
+
+func TestCompleteLogsUsage(t *testing.T) {
+	t.Parallel()
+	usage := `{"input_tokens":12,"output_tokens":34,"iterations":[{"type":"compaction","input_tokens":100,"output_tokens":20}]}`
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-fallback-model",` +
+		`"content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":` + usage + `}`
+	c, _, _ := newServer(t, http.StatusOK, body)
+	var buf bytes.Buffer
+	ctx := zerolog.New(&buf).With().Str("event_id", "$event").Logger().WithContext(t.Context())
+
+	if _, err := c.Complete(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Message    string          `json:"message"`
+		EventID    string          `json:"event_id"`
+		Model      string          `json:"model"`
+		StopReason string          `json:"stop_reason"`
+		Usage      json.RawMessage `json:"usage"`
+		Duration   *float64        `json:"duration"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("log %q: %v", buf.String(), err)
+	}
+	if got.Message != "model answered" || got.EventID != "$event" || got.Model != "claude-fallback-model" || got.StopReason != "end_turn" {
+		t.Errorf("log message, event_id, model, stop_reason = %q, %q, %q, %q", got.Message, got.EventID, got.Model, got.StopReason)
+	}
+	if string(got.Usage) != usage {
+		t.Errorf("log usage = %s, want %s", got.Usage, usage)
+	}
+	if got.Duration == nil {
+		t.Error("log has no duration")
+	}
+	if strings.Contains(buf.String(), apiKey) {
+		t.Error("log contains the API key")
 	}
 }

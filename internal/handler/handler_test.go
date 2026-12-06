@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,4 +215,43 @@ func TestHandleEventSendsNoNoticeOnShutdown(t *testing.T) {
 	if want := []string{"typing", "stop typing"}; !slices.Equal(r.events, want) {
 		t.Errorf("replier events = %q, want %q", r.events, want)
 	}
+}
+
+func TestHandleEventPassesLoggerToAgent(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	a := agentFunc(func(ctx context.Context, _ agent.Thread, _ agent.Message, _ agent.Send) error {
+		zerolog.Ctx(ctx).Info().Msg("from agent")
+		return nil
+	})
+	h := New(access.New(admin), started, a, zerolog.New(&buf))
+
+	h.HandleEvent(t.Context(), &recordingReplier{}, matrix.Event{
+		RoomID:    "!room:example.org",
+		EventID:   "$event",
+		ThreadID:  "$event",
+		Sender:    admin,
+		Sent:      started,
+		Encrypted: true,
+		Verified:  true,
+	})
+
+	var got struct {
+		EventID string `json:"event_id"`
+		Sender  string `json:"sender"`
+		Message string `json:"message"`
+	}
+	line, _, _ := strings.Cut(buf.String(), "\n")
+	if err := json.Unmarshal([]byte(line), &got); err != nil {
+		t.Fatalf("log %q: %v", buf.String(), err)
+	}
+	if got.Message != "from agent" || got.EventID != "$event" || got.Sender != string(admin) {
+		t.Errorf("agent log line = %+v, want the event's fields", got)
+	}
+}
+
+type agentFunc func(ctx context.Context, t agent.Thread, msg agent.Message, send agent.Send) error
+
+func (f agentFunc) Answer(ctx context.Context, t agent.Thread, msg agent.Message, send agent.Send) error {
+	return f(ctx, t, msg, send)
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/rs/zerolog"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
 )
@@ -53,6 +54,7 @@ func formatMessage(m agent.Message) string {
 }
 
 func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Completion, error) {
+	start := time.Now()
 	resp, err := c.api.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
 		Model:        model,
 		MaxTokens:    maxTokens,
@@ -73,6 +75,12 @@ func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Com
 	if err != nil {
 		return agent.Completion{}, fmt.Errorf("create message: %w", err)
 	}
+	zerolog.Ctx(ctx).Info().
+		Str("model", string(resp.Model)).
+		Str("stop_reason", string(resp.StopReason)).
+		RawJSON("usage", []byte(resp.Usage.RawJSON())).
+		Dur("duration", time.Since(start)).
+		Msg("model answered")
 	switch resp.StopReason {
 	case anthropic.BetaStopReasonEndTurn:
 	case anthropic.BetaStopReasonRefusal:
