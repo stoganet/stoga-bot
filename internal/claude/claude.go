@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -17,8 +18,10 @@ import (
 const (
 	model     = anthropic.ModelClaudeSonnet5_5
 	maxTokens = 16000
-	system    = "You are stoga-bot, a chat assistant for Stoganet users in Matrix. Each user turn holds one or more messages, each wrapped in a <message> tag with its sender and time; answer them together. Keep replies short and in plain text."
 )
+
+//go:embed system.md
+var system string
 
 type Client struct {
 	api anthropic.Client

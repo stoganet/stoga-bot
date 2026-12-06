@@ -200,3 +200,10 @@ func TestCompleteErrorHidesAPIKey(t *testing.T) {
 		t.Errorf("error contains the API key: %v", err)
 	}
 }
+
+func TestSystemPromptIsEmbedded(t *testing.T) {
+	t.Parallel()
+	if !strings.HasPrefix(system, "You are stoga-bot") {
+		t.Errorf("system prompt starts with %q, want the embedded system.md", system[:min(len(system), 40)])
+	}
+}
