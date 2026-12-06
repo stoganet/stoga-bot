@@ -18,7 +18,7 @@ import (
 
 const (
 	model     = anthropic.ModelClaudeSonnet5_5
-	maxTokens = 16000
+	maxTokens = 4000
 )
 
 //go:embed system.md

@@ -86,6 +86,7 @@ func TestHandleEvent(t *testing.T) {
 				Sender:    tt.sender,
 				Sent:      tt.sent,
 				Encrypted: tt.encrypted,
+				Text:      "hi",
 				Verified:  tt.verified,
 			})
 
@@ -152,6 +153,7 @@ func TestHandleEventAgentError(t *testing.T) {
 				Sender:    admin,
 				Sent:      started,
 				Encrypted: true,
+				Text:      "hi",
 				Verified:  true,
 			})
 
@@ -209,6 +211,7 @@ func TestHandleEventSendsNoNoticeOnShutdown(t *testing.T) {
 		Sender:    admin,
 		Sent:      started,
 		Encrypted: true,
+		Text:      "hi",
 		Verified:  true,
 	})
 
@@ -233,6 +236,7 @@ func TestHandleEventPassesLoggerToAgent(t *testing.T) {
 		Sender:    admin,
 		Sent:      started,
 		Encrypted: true,
+		Text:      "hi",
 		Verified:  true,
 	})
 
@@ -254,4 +258,45 @@ type agentFunc func(ctx context.Context, t agent.Thread, msg agent.Message, send
 
 func (f agentFunc) Answer(ctx context.Context, t agent.Thread, msg agent.Message, send agent.Send) error {
 	return f(ctx, t, msg, send)
+}
+
+func TestHandleEventText(t *testing.T) {
+	t.Parallel()
+	answered := []string{"typing", "reply: " + answer, "stop typing"}
+	tests := []struct {
+		name string
+		text string
+		want []string
+	}{
+		{name: "empty", text: ""},
+		{name: "only whitespace", text: " \n\t "},
+		{name: "at the limit", text: strings.Repeat("ä", maxMessageChars), want: answered},
+		{name: "over the limit", text: strings.Repeat("ä", maxMessageChars+1), want: []string{"reply: That message is too long."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			a := &fakeAgent{}
+			h := New(access.New(admin), started, a, zerolog.Nop())
+
+			r := &recordingReplier{}
+			h.HandleEvent(t.Context(), r, matrix.Event{
+				RoomID:    "!room:example.org",
+				EventID:   "$event",
+				ThreadID:  "$event",
+				Sender:    admin,
+				Text:      tt.text,
+				Sent:      started,
+				Encrypted: true,
+				Verified:  true,
+			})
+
+			if !slices.Equal(r.events, tt.want) {
+				t.Errorf("replier events = %q, want %q", r.events, tt.want)
+			}
+			if wantCalls := tt.want != nil && tt.want[0] == "typing"; len(a.calls) > 0 != wantCalls {
+				t.Errorf("agent calls = %d, want called %v", len(a.calls), wantCalls)
+			}
+		})
+	}
 }

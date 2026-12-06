@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -17,6 +19,9 @@ const (
 	replyPlaintext  = "I only answer in encrypted rooms."
 	replyRefused    = "I can't help with that."
 	replyFailed     = "Something went wrong."
+	replyTooLong    = "That message is too long."
+
+	maxMessageChars = 4000
 )
 
 type Agent interface {
@@ -42,6 +47,10 @@ func (h Handler) HandleEvent(ctx context.Context, r matrix.Replier, ev matrix.Ev
 	l := h.log.With().Stringer("room_id", ev.RoomID).Stringer("event_id", ev.EventID).Stringer("sender", ev.Sender).Logger()
 	if ev.Sent.Before(h.started) || !h.policy.Answer(ev.Sender) {
 		l.Info().Msg("message ignored")
+		return
+	}
+	if strings.TrimSpace(ev.Text) == "" {
+		l.Info().Msg("empty message ignored")
 		return
 	}
 	if notice := gate(ev); notice != "" {
@@ -92,6 +101,8 @@ func gate(ev matrix.Event) string {
 		return replyPlaintext
 	case !ev.Verified:
 		return replyUnverified
+	case utf8.RuneCountInString(ev.Text) > maxMessageChars:
+		return replyTooLong
 	default:
 		return ""
 	}
