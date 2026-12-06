@@ -19,6 +19,7 @@ import (
 const (
 	model     = anthropic.ModelClaudeSonnet5_5
 	maxTokens = 4000
+	maxRounds = 20
 )
 
 //go:embed system.md
@@ -53,11 +54,25 @@ func formatMessage(m agent.Message) string {
 		html.EscapeString(m.Sender), m.Sent.UTC().Format(time.RFC3339), escapeText.Replace(m.Text))
 }
 
-func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Completion, error) {
-	start := time.Now()
-	resp, err := c.api.Beta.Messages.New(ctx, anthropic.BetaMessageNewParams{
+func (c *Client) Complete(ctx context.Context, entries []agent.Entry, tools []agent.Tool) (agent.Completion, error) {
+	history := make([]anthropic.BetaMessageParam, len(entries))
+	for i, e := range entries {
+		if err := json.Unmarshal(e, &history[i]); err != nil {
+			return agent.Completion{}, fmt.Errorf("decode entry %d: %w", i, err)
+		}
+	}
+	betaTools := make([]anthropic.BetaTool, len(tools))
+	for i, t := range tools {
+		bt, err := newBetaTool(t)
+		if err != nil {
+			return agent.Completion{}, err
+		}
+		betaTools[i] = bt
+	}
+	runner := c.api.Beta.Messages.NewToolRunner(betaTools, anthropic.BetaToolRunnerParams{
 		Model:        model,
 		MaxTokens:    maxTokens,
+		Messages:     history,
 		System:       []anthropic.BetaTextBlockParam{{Text: system}},
 		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffortLow},
 		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
@@ -71,35 +86,77 @@ func (c *Client) Complete(ctx context.Context, entries []agent.Entry) (agent.Com
 			anthropic.AnthropicBetaCompact2026_01_12,
 			anthropic.AnthropicBetaServerSideFallback2026_07_01,
 		},
-	}, option.WithJSONSet("messages", entries))
-	if err != nil {
-		return agent.Completion{}, fmt.Errorf("create message: %w", err)
+		MaxIterations: maxRounds,
+		DisableThread: true,
+	})
+
+	var last *anthropic.BetaMessage
+	for msg, err := range runner.All(ctx) {
+		if err != nil {
+			return agent.Completion{}, fmt.Errorf("create message: %w", err)
+		}
+		zerolog.Ctx(ctx).Info().
+			Str("model", string(msg.Model)).
+			Str("stop_reason", string(msg.StopReason)).
+			RawJSON("usage", []byte(msg.Usage.RawJSON())).
+			Msg("model answered")
+		last = msg
 	}
-	zerolog.Ctx(ctx).Info().
-		Str("model", string(resp.Model)).
-		Str("stop_reason", string(resp.StopReason)).
-		RawJSON("usage", []byte(resp.Usage.RawJSON())).
-		Dur("duration", time.Since(start)).
-		Msg("model answered")
-	switch resp.StopReason {
+	if last == nil {
+		return agent.Completion{}, agent.ErrNoAnswer
+	}
+	switch last.StopReason {
 	case anthropic.BetaStopReasonEndTurn:
 	case anthropic.BetaStopReasonRefusal:
 		return agent.Completion{}, agent.ErrRefused
 	case anthropic.BetaStopReasonMaxTokens, anthropic.BetaStopReasonModelContextWindowExceeded:
 		return agent.Completion{}, agent.ErrTruncated
+	case anthropic.BetaStopReasonToolUse:
+		return agent.Completion{}, fmt.Errorf("%w: stopped after %d", agent.ErrTooManyRounds, maxRounds)
 	default:
-		return agent.Completion{}, fmt.Errorf("%w: stop reason %q", agent.ErrNoAnswer, resp.StopReason)
+		return agent.Completion{}, fmt.Errorf("%w: stop reason %q", agent.ErrNoAnswer, last.StopReason)
 	}
 
 	var texts []string
-	for _, block := range resp.Content {
+	for _, block := range last.Content {
 		if text, ok := block.AsAny().(anthropic.BetaTextBlock); ok {
 			texts = append(texts, text.Text)
 		}
 	}
-	entry, err := json.Marshal(resp.ToParam())
-	if err != nil {
-		return agent.Completion{}, fmt.Errorf("marshal reply entry: %w", err)
+	turn := runner.Messages()[len(history):]
+	out := make([]agent.Entry, len(turn))
+	for i, m := range turn {
+		entry, err := json.Marshal(m)
+		if err != nil {
+			return agent.Completion{}, fmt.Errorf("marshal entry: %w", err)
+		}
+		out[i] = entry
 	}
-	return agent.Completion{Entry: entry, Text: strings.Join(texts, "\n\n")}, nil
+	return agent.Completion{Entries: out, Text: strings.Join(texts, "\n\n")}, nil
+}
+
+type betaTool struct {
+	agent.Tool
+	schema anthropic.BetaToolInputSchemaParam
+}
+
+func newBetaTool(t agent.Tool) (betaTool, error) {
+	var schema anthropic.BetaToolInputSchemaParam
+	if err := json.Unmarshal(t.Schema(), &schema); err != nil {
+		return betaTool{}, fmt.Errorf("tool %s schema: %w", t.Name(), err)
+	}
+	return betaTool{Tool: t, schema: schema}, nil
+}
+
+func (t betaTool) InputSchema() anthropic.BetaToolInputSchemaParam { return t.schema }
+
+func (t betaTool) Execute(ctx context.Context, input json.RawMessage) ([]anthropic.BetaToolResultBlockParamContentUnion, error) {
+	out, err := t.Run(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		out = "(no output)"
+	}
+	return []anthropic.BetaToolResultBlockParamContentUnion{{OfText: &anthropic.BetaTextBlockParam{Text: out}}}, nil
 }

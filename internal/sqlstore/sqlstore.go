@@ -75,21 +75,29 @@ func (s *Store) Load(ctx context.Context, t agent.Thread) ([]agent.Entry, []agen
 	return entries, unsent, nil
 }
 
-// AddEntries stores the prompt and the reply and links sent to the prompt, in one transaction.
-func (s *Store) AddEntries(ctx context.Context, t agent.Thread, sent []agent.Message, prompt, reply agent.Entry) error {
-	if !jsontext.Value(prompt).IsValid() || !jsontext.Value(reply).IsValid() {
-		return errors.New("add entries: entry is not valid JSON")
+// AddEntries stores entries in order and links sent to the first one, the prompt, in one transaction.
+func (s *Store) AddEntries(ctx context.Context, t agent.Thread, sent []agent.Message, entries []agent.Entry) error {
+	if len(entries) == 0 {
+		return errors.New("add entries: no entries")
+	}
+	for _, e := range entries {
+		if !jsontext.Value(e).IsValid() {
+			return errors.New("add entries: entry is not valid JSON")
+		}
 	}
 	return s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		const insert = `INSERT INTO history_entries (room_id, root_id, entry, created_at)
 			VALUES ($1, $2, $3, $4) RETURNING id`
 		now := time.Now().UnixMilli()
 		var promptID int64
-		if err := s.db.QueryRow(ctx, insert, t.RoomID, t.RootID, string(prompt), now).Scan(&promptID); err != nil {
-			return fmt.Errorf("insert prompt: %w", err)
-		}
-		if _, err := s.db.Exec(ctx, insert, t.RoomID, t.RootID, string(reply), now); err != nil {
-			return fmt.Errorf("insert reply: %w", err)
+		for i, e := range entries {
+			var id int64
+			if err := s.db.QueryRow(ctx, insert, t.RoomID, t.RootID, string(e), now).Scan(&id); err != nil {
+				return fmt.Errorf("insert entry %d: %w", i, err)
+			}
+			if i == 0 {
+				promptID = id
+			}
 		}
 		for _, m := range sent {
 			res, err := s.db.Exec(ctx,
