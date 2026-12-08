@@ -21,6 +21,7 @@ const (
 	sendTimeout = 30 * time.Second
 
 	maxToolOutput = 64 << 10
+	truncatedNote = "\n[output truncated]"
 )
 
 var (
@@ -179,5 +180,5 @@ func capOutput(s string) string {
 	if len(s) <= maxToolOutput {
 		return s
 	}
-	return strings.ToValidUTF8(s[:maxToolOutput], "") + "\n[output truncated]"
+	return strings.ToValidUTF8(s[:maxToolOutput-len(truncatedNote)], "") + truncatedNote
 }

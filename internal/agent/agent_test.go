@@ -587,17 +587,18 @@ func TestAnswerStoresWholeTurn(t *testing.T) {
 
 func TestToolOutputIsCapped(t *testing.T) {
 	t.Parallel()
+	keep := maxToolOutput - len(truncatedNote)
 	tests := []struct {
 		name string
 		out  string
 		want string
 	}{
 		{name: "at the limit", out: strings.Repeat("a", maxToolOutput), want: strings.Repeat("a", maxToolOutput)},
-		{name: "over the limit", out: strings.Repeat("a", maxToolOutput+1), want: strings.Repeat("a", maxToolOutput) + "\n[output truncated]"},
+		{name: "over the limit", out: strings.Repeat("a", maxToolOutput+1), want: strings.Repeat("a", keep) + truncatedNote},
 		{
 			name: "cut inside a character",
-			out:  strings.Repeat("a", maxToolOutput-1) + "ä",
-			want: strings.Repeat("a", maxToolOutput-1) + "\n[output truncated]",
+			out:  strings.Repeat("a", keep-1) + "ä" + strings.Repeat("a", maxToolOutput),
+			want: strings.Repeat("a", keep-1) + truncatedNote,
 		},
 	}
 	for _, tt := range tests {
@@ -630,7 +631,7 @@ func TestToolErrorIsCapped(t *testing.T) {
 
 	_, err := a.tools[0].Run(t.Context(), nil)
 
-	if want := strings.Repeat("e", maxToolOutput) + "\n[output truncated]"; err == nil || err.Error() != want {
+	if want := strings.Repeat("e", maxToolOutput-len(truncatedNote)) + truncatedNote; err == nil || err.Error() != want {
 		t.Errorf("Run() error is %d bytes, want %d", len(fmt.Sprint(err)), len(want))
 	}
 }
