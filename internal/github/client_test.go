@@ -241,9 +241,9 @@ func TestForgetInstallationOnlyOnRefusedToken(t *testing.T) {
 		err        error
 		wantForget bool
 	}{
-		{name: "token refused", err: &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, wantForget: true},
-		{name: "installation gone", err: &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusNotFound}}, wantForget: true},
-		{name: "token rate limited", err: &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusForbidden}}},
+		{name: "token refused", err: &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}}, wantForget: true},
+		{name: "installation gone", err: &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}}, wantForget: true},
+		{name: "token rate limited", err: &ghinstallation.HTTPError{Response: &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}}},
 		{name: "api refused a revoked token", err: &gh.ErrorResponse{Response: &http.Response{StatusCode: http.StatusUnauthorized}}, wantForget: true},
 		{name: "api not found", err: &gh.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}}},
 		{name: "network error", err: errors.New("connection reset")},

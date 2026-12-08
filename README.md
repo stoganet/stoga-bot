@@ -31,3 +31,5 @@ All configuration comes from environment variables. Nothing secret is stored in 
 | `GITHUB_APP_PRIVATE_KEY` | That App's private key, PEM; newlines may be written as `\n` |
 | `GITHUB_OWNER` | GitHub organization whose public repositories the bot may read, `stoganet` by default |
 | `DATA_DIR` | Directory for the bot's database, `/data` by default |
+
+Install the GitHub App on `GITHUB_OWNER` with read-only access to Contents and Metadata.

@@ -63,7 +63,8 @@ func (c *Client) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, apiError("find the github app installation", err)
 	}
-	itr := ghinstallation.NewFromAppsTransport(c.app, inst.GetID())
+	app := *c.app
+	itr := ghinstallation.NewFromAppsTransport(&app, inst.GetID())
 	if c.baseURL != "" {
 		itr.BaseURL = c.baseURL
 	}
@@ -107,9 +108,11 @@ func (c *Client) publicRepo(ctx context.Context, name string) (repoRef, error) {
 
 // forgetInstallation drops the cached client when GitHub refused the installation's token, for example after
 // the App was reinstalled under a new installation ID, so the next call looks the installation up again.
+// It also closes the response of a failed token request, which ghinstallation leaves open for the caller.
 func (c *Client) forgetInstallation(ctx context.Context, failed *gh.Client, err error) {
 	refused := false
 	if tokenErr, ok := errors.AsType[*ghinstallation.HTTPError](err); ok && tokenErr.Response != nil {
+		_ = tokenErr.Response.Body.Close() // Nothing is left to do if closing fails.
 		switch tokenErr.Response.StatusCode {
 		case http.StatusUnauthorized, http.StatusNotFound:
 			refused = true

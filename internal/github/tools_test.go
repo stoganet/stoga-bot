@@ -116,6 +116,8 @@ func (f *fakeGitHub) handler(w http.ResponseWriter, r *http.Request) {
 		body = `{"type":"file","encoding":"base64","content":"` + base64.StdEncoding.EncodeToString([]byte("a\x00b")) + `"}`
 	case "/repos/stoganet/app/contents/long.txt":
 		body = `{"type":"file","encoding":"base64","content":"` + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", maxFileBytes+10))) + `"}`
+	case "/repos/stoganet/app/contents/long-utf8.txt":
+		body = `{"type":"file","encoding":"base64","content":"` + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", maxFileBytes-1)+"ä"+strings.Repeat("x", 10))) + `"}`
 	case "/repos/stoganet/app/contents/big.bin":
 		body = `{"type":"file","encoding":"none","size":2000000,"content":""}`
 	case "/repos/stoganet/app/contents/internal":
@@ -267,6 +269,7 @@ func TestTools(t *testing.T) {
 		{name: "search times out", tool: "search_code", input: `{"repo":"app","query":"slow"}`, want: `{"matches":[],"total_count":0,"incomplete_results":true}`},
 		{name: "search finds matches only elsewhere", tool: "search_code", input: `{"repo":"app","query":"elsewhere"}`, want: `{"matches":[],"note":"none of the matches on GitHub's first page were in this repository; narrow the query"}`},
 		{name: "read a long file", tool: "read_file", input: `{"repo":"app","path":"long.txt"}`, want: strings.Repeat("x", maxFileBytes) + fmt.Sprintf("\n[file cut at %d of %d bytes; use search_code to find the part you need]\n", maxFileBytes, maxFileBytes+10)},
+		{name: "cut inside a character", tool: "read_file", input: `{"repo":"app","path":"long-utf8.txt"}`, want: strings.Repeat("x", maxFileBytes-1) + fmt.Sprintf("\n[file cut at %d of %d bytes; use search_code to find the part you need]\n", maxFileBytes-1, maxFileBytes+11)},
 		{name: "search without query", tool: "search_code", input: `{"repo":"app","query":"  "}`, wantErr: "query is required"},
 	}
 	for _, tt := range tests {
@@ -347,10 +350,15 @@ func TestToolsRejectInputBeforeCallingGitHub(t *testing.T) {
 
 func TestToolsHideToken(t *testing.T) {
 	t.Parallel()
-	srv, _ := newAppServer(t, func(w http.ResponseWriter, _ *http.Request) {
+	// The repository lookup succeeds, so every tool reaches its own request, which fails with the token in the body.
+	srv, _ := newAppServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/repos/stoganet/app" {
+			_, _ = w.Write([]byte(`{"name":"app","owner":{"login":"stoganet"},"default_branch":"main"}`))
+			return
+		}
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"message":"boom"}`)) // A failed write only fails the test request.
+		_, _ = w.Write([]byte(`{"message":"` + ghToken + `"}`)) // A failed write only fails the test request.
 	})
 	c, err := New(appID, testKey(t), owner, srv.URL)
 	if err != nil {
@@ -365,17 +373,15 @@ func TestToolsHideToken(t *testing.T) {
 	}
 	for _, tl := range c.Tools() {
 		out, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()]))
-		if err == nil {
-			t.Fatalf("%s Run() error = nil, want the server error", tl.Name())
+		// Only a request sent with the installation token reaches the handler and gets the 500.
+		if err == nil || !strings.Contains(err.Error(), "GitHub answered 500") {
+			t.Fatalf("%s Run() error = %v, want the server's 500", tl.Name(), err)
 		}
 		for _, secret := range []string{ghToken, "PRIVATE KEY", "Bearer "} {
 			if strings.Contains(out, secret) || strings.Contains(err.Error(), secret) {
 				t.Errorf("%s output or error contains %q: %q, %v", tl.Name(), secret, out, err)
 			}
 		}
-	}
-	if _, err := c.client(t.Context()); err != nil {
-		t.Fatalf("client() error = %v, want the installation token to have been minted", err)
 	}
 }
 

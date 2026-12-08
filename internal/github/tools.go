@@ -104,7 +104,7 @@ func (c *Client) Tools() []agent.Tool {
 		tool{
 			name: "search_code",
 			description: "Search the code of a Stoganet repository on its default branch. Returns matching file paths with short fragments. " +
-				"GitHub's code search syntax works, except OR and qualifiers that pick repositories; text such as repo:x or user:x cannot be searched for.",
+				"GitHub's legacy code search syntax works (no regex or symbol:), except OR and qualifiers that pick repositories; text such as repo:x or user:x cannot be searched for.",
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"repo":{"type":"string","description":"Repository name, for example stoganet or stoga-bot"},` +
 				`"query":{"type":"string","description":"What to search for, for example GetOrganizationInstallation"}},` +
@@ -184,8 +184,9 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 		return "", errors.New("repository not found")
 	}
 	if err != nil {
-		// GetBranch's plain error hides the status, so it is rebuilt from resp when GitHub answered.
-		if resp != nil {
+		// GetBranch returns a plain error for a failed status, so the status is rebuilt from resp.
+		// A 200 with an error means the body could not be decoded, which is not an HTTP failure.
+		if resp != nil && resp.StatusCode != http.StatusOK {
 			err = &gh.ErrorResponse{Response: resp.Response}
 		}
 		c.forgetInstallation(ctx, repo.api, err)
@@ -280,8 +281,9 @@ func (c *Client) readFile(ctx context.Context, input json.RawMessage) (string, e
 		return fmt.Sprintf("%s is a binary file of %d bytes", filePath, len(text)), nil
 	}
 	if len(text) > maxFileBytes {
+		kept := strings.ToValidUTF8(text[:maxFileBytes], "")
 		return fmt.Sprintf("%s\n[file cut at %d of %d bytes; use search_code to find the part you need]\n",
-			strings.ToValidUTF8(text[:maxFileBytes], ""), maxFileBytes, len(text)), nil
+			kept, len(kept), len(text)), nil
 	}
 	return text, nil
 }
