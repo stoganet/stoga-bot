@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
 	"go.mau.fi/util/exsync"
 )
 
@@ -17,13 +19,17 @@ const (
 	storeTimeout = 10 * time.Second
 	// The send outlives ctx, so without it a hanging send would keep the thread busy for good.
 	sendTimeout = 30 * time.Second
+
+	maxToolOutput = 64 << 10
+	truncatedNote = "\n[output truncated]"
 )
 
 var (
-	ErrBusy      = errors.New("thread is already answering")
-	ErrRefused   = errors.New("model refused to answer")
-	ErrTruncated = errors.New("model reply was cut off")
-	ErrNoAnswer  = errors.New("model gave no answer")
+	ErrBusy          = errors.New("thread is already answering")
+	ErrRefused       = errors.New("model refused to answer")
+	ErrTruncated     = errors.New("model reply was cut off")
+	ErrNoAnswer      = errors.New("model gave no answer")
+	ErrTooManyRounds = errors.New("model needed too many tool rounds")
 )
 
 type Thread struct {
@@ -31,7 +37,7 @@ type Thread struct {
 	RootID string
 }
 
-// Entry is one stored history item in the model provider's own format, kept byte for byte.
+// Entry is one stored history item in the model provider's own format.
 type Entry = json.RawMessage
 
 // Message is what a person wrote. Sender comes from the chat event, never from the model.
@@ -42,24 +48,36 @@ type Message struct {
 	Sent    time.Time
 }
 
-// Completion.Entry is the model's whole turn as the provider returned it; it goes back unchanged on the next turn.
+// Completion is the model's answer to one turn.
 type Completion struct {
-	Entry Entry
-	Text  string
+	// Entries is the whole turn as the provider returned it, tool calls and results included.
+	// It goes back unchanged on the next turn.
+	Entries []Entry
+	// Text is the reply for the chat.
+	Text string
 }
 
 type Model interface {
 	Encode(msgs []Message) (Entry, error)
-	Complete(ctx context.Context, entries []Entry) (Completion, error)
+	Complete(ctx context.Context, entries []Entry, tools []Tool) (Completion, error)
 }
 
-// Send must reply into the thread, not to one event.
+// Tool is an action the model may call. Run may be called concurrently, and its error goes to the model,
+// so it must not contain secrets.
+type Tool interface {
+	Name() string
+	Description() string
+	Schema() json.RawMessage
+	Run(ctx context.Context, input json.RawMessage) (string, error)
+}
+
+// Send posts text into the thread, not as a reply to one event.
 type Send func(ctx context.Context, text string) error
 
 type Store interface {
 	AddMessage(ctx context.Context, t Thread, m Message) error
 	Load(ctx context.Context, t Thread) ([]Entry, []Message, error)
-	AddEntries(ctx context.Context, t Thread, sent []Message, prompt, reply Entry) error
+	AddEntries(ctx context.Context, t Thread, sent []Message, entries []Entry) error
 	DeleteMessages(ctx context.Context, t Thread, msgs []Message) error
 }
 
@@ -67,11 +85,16 @@ type Agent struct {
 	model   Model
 	store   Store
 	timeout time.Duration
+	tools   []Tool
 	busy    *exsync.Set[Thread]
 }
 
-func New(model Model, store Store, timeout time.Duration) *Agent {
-	return &Agent{model: model, store: store, timeout: timeout, busy: exsync.NewSet[Thread]()}
+func New(model Model, store Store, timeout time.Duration, tools []Tool) *Agent {
+	capped := make([]Tool, len(tools))
+	for i, t := range tools {
+		capped[i] = cappedTool{t}
+	}
+	return &Agent{model: model, store: store, timeout: timeout, tools: capped, busy: exsync.NewSet[Thread]()}
 }
 
 // Answer stores msg, then answers the thread's unsent messages in one turn. If the thread is
@@ -104,14 +127,17 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	if err != nil {
 		return fmt.Errorf("encode messages: %w", err)
 	}
-	completion, err := a.model.Complete(turnCtx, append(entries, prompt))
+	completion, err := a.model.Complete(turnCtx, append(entries, prompt), a.tools)
+	if err != nil && ctx.Err() == nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: turn timed out: %w", ErrNoAnswer, err)
+	}
 	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancelStore()
-	if err == nil && (completion.Text == "" || len(completion.Entry) == 0) {
+	if err == nil && (completion.Text == "" || len(completion.Entries) == 0) {
 		err = ErrNoAnswer
 	}
 	// Sending these again would fail the same way with every later message and block the thread for good.
-	if errors.Is(err, ErrRefused) || errors.Is(err, ErrTruncated) || errors.Is(err, ErrNoAnswer) {
+	if errors.Is(err, ErrRefused) || errors.Is(err, ErrTruncated) || errors.Is(err, ErrNoAnswer) || errors.Is(err, ErrTooManyRounds) {
 		if derr := a.store.DeleteMessages(storeCtx, t, unsent); derr != nil {
 			return errors.Join(fmt.Errorf("complete: %w", err), fmt.Errorf("delete messages: %w", derr))
 		}
@@ -119,7 +145,7 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	if err != nil {
 		return fmt.Errorf("complete: %w", err)
 	}
-	if err := a.store.AddEntries(storeCtx, t, unsent, prompt, completion.Entry); err != nil {
+	if err := a.store.AddEntries(storeCtx, t, unsent, append([]Entry{prompt}, completion.Entries...)); err != nil {
 		return fmt.Errorf("store history: %w", err)
 	}
 	// The turn is stored as answered, so the reply must still reach the chat when shutdown starts.
@@ -129,4 +155,30 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 		return fmt.Errorf("send reply: %w", err)
 	}
 	return nil
+}
+
+type cappedTool struct {
+	Tool
+}
+
+func (t cappedTool) Run(ctx context.Context, input json.RawMessage) (string, error) {
+	start := time.Now()
+	out, err := t.Tool.Run(ctx, input)
+	out = capOutput(out)
+	ev := zerolog.Ctx(ctx).Info()
+	if err != nil {
+		if msg := err.Error(); len(msg) > maxToolOutput {
+			err = errors.New(capOutput(msg))
+		}
+		ev = zerolog.Ctx(ctx).Warn().Err(err)
+	}
+	ev.Str("tool", t.Name()).Int("output_bytes", len(out)).Dur("duration", time.Since(start)).Msg("tool ran")
+	return out, err
+}
+
+func capOutput(s string) string {
+	if len(s) <= maxToolOutput {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxToolOutput-len(truncatedNote)], "") + truncatedNote
 }
