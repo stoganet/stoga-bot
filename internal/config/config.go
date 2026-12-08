@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 
 	"github.com/caarlos0/env/v11"
@@ -18,8 +19,26 @@ type Config struct {
 	PickleKey          string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
 	RecoveryPassphrase string    `env:"MATRIX_RECOVERY_PASSPHRASE,required,notEmpty"`
 	AnthropicAPIKey    string    `env:"ANTHROPIC_API_KEY,required,notEmpty"`
+	GitHubAppID        AppID     `env:"GITHUB_APP_ID,required,notEmpty"`
+	GitHubAppKey       string    `env:"GITHUB_APP_PRIVATE_KEY,required,notEmpty"`
+	GitHubOwner        string    `env:"GITHUB_OWNER" envDefault:"stoganet"`
 	DataDir            string    `env:"DATA_DIR" envDefault:"/data"`
 }
+
+// AppID is a GitHub App ID. Its parse error never quotes the value, which could be a key pasted into the wrong
+// variable.
+type AppID int64
+
+func (a *AppID) UnmarshalText(text []byte) error {
+	n, err := strconv.ParseInt(string(text), 10, 64)
+	if err != nil || n <= 0 {
+		return errors.New("GITHUB_APP_ID must be a positive number")
+	}
+	*a = AppID(n)
+	return nil
+}
+
+var gitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$`)
 
 func Load(environ map[string]string) (Config, error) {
 	cfg, err := env.ParseAsWithOptions[Config](env.Options{Environment: environ})
@@ -35,6 +54,9 @@ func Load(environ map[string]string) (Config, error) {
 	}
 	if _, _, err := cfg.AdminUserID.ParseAndValidateStrict(); err != nil {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID is not a valid Matrix user ID")
+	}
+	if !gitHubOwner.MatchString(cfg.GitHubOwner) {
+		return Config{}, errors.New("GITHUB_OWNER must be a GitHub organization name")
 	}
 	if cfg.AdminUserID == cfg.UserID {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must not be the bot itself")
