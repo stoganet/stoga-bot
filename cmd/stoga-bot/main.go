@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/stoganet/stoga-bot/internal/claude"
 	"github.com/stoganet/stoga-bot/internal/config"
 	"github.com/stoganet/stoga-bot/internal/database"
+	"github.com/stoganet/stoga-bot/internal/github"
 	"github.com/stoganet/stoga-bot/internal/handler"
 	"github.com/stoganet/stoga-bot/internal/matrix"
 	"github.com/stoganet/stoga-bot/internal/sqlstore"
@@ -60,6 +62,11 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	gitHub, err := github.New(int64(cfg.GitHubAppID), pemKey(cfg.GitHubAppKey), cfg.GitHubOwner, "")
+	if err != nil {
+		return fmt.Errorf("github: %w", err)
+	}
+
 	log := zerolog.New(stderr).Level(zerolog.InfoLevel).With().Timestamp().Logger()
 	log.Info().Str("version", version).Stringer("user_id", cfg.UserID).Msg("starting")
 	defer log.Info().Msg("shutting down")
@@ -84,7 +91,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	if err != nil {
 		return fmt.Errorf("history store: %w", err)
 	}
-	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, nil)
+	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, gitHub.Tools())
 
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,
@@ -104,4 +111,9 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		return fmt.Errorf("sync: %w", err)
 	}
 	return nil
+}
+
+// pemKey accepts a PEM key whose newlines are written as \n, because env files cannot hold multi-line values.
+func pemKey(s string) []byte {
+	return []byte(strings.ReplaceAll(s, `\n`, "\n"))
 }
