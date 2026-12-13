@@ -11,6 +11,7 @@ const (
 	sentinelPickleKey = "SENTINEL-pickle-key"
 	sentinelRecovery  = "SENTINEL-recovery-passphrase"
 	sentinelAPIKey    = "SENTINEL-api-key"
+	sentinelGitHubKey = "SENTINEL-github-key"
 )
 
 var validEnv = map[string]string{
@@ -21,6 +22,8 @@ var validEnv = map[string]string{
 	"MATRIX_PICKLE_KEY":          sentinelPickleKey,
 	"MATRIX_RECOVERY_PASSPHRASE": sentinelRecovery,
 	"ANTHROPIC_API_KEY":          sentinelAPIKey,
+	"GITHUB_APP_ID":              "7",
+	"GITHUB_APP_PRIVATE_KEY":     sentinelGitHubKey,
 }
 
 func TestLoad(t *testing.T) {
@@ -66,6 +69,14 @@ func TestLoad(t *testing.T) {
 		{name: "empty recovery passphrase", env: with("MATRIX_RECOVERY_PASSPHRASE", ""), wantErr: "MATRIX_RECOVERY_PASSPHRASE"},
 		{name: "missing API key", env: without("ANTHROPIC_API_KEY"), wantErr: "ANTHROPIC_API_KEY"},
 		{name: "empty API key", env: with("ANTHROPIC_API_KEY", ""), wantErr: "ANTHROPIC_API_KEY"},
+		{name: "missing GitHub App ID", env: without("GITHUB_APP_ID"), wantErr: "GITHUB_APP_ID"},
+		{name: "GitHub App ID not a number", env: with("GITHUB_APP_ID", "seven"), wantErr: "GITHUB_APP_ID"},
+		{name: "GitHub App key pasted as the ID", env: with("GITHUB_APP_ID", sentinelGitHubKey), wantErr: "GITHUB_APP_ID"},
+		{name: "GitHub owner ending in a hyphen", env: with("GITHUB_OWNER", "stoganet-"), wantErr: "GITHUB_OWNER"},
+		{name: "GitHub App ID zero", env: with("GITHUB_APP_ID", "0"), wantErr: "GITHUB_APP_ID"},
+		{name: "GitHub owner with a slash", env: with("GITHUB_OWNER", "stoganet/"), wantErr: "GITHUB_OWNER"},
+		{name: "missing GitHub App key", env: without("GITHUB_APP_PRIVATE_KEY"), wantErr: "GITHUB_APP_PRIVATE_KEY"},
+		{name: "empty GitHub App key", env: with("GITHUB_APP_PRIVATE_KEY", ""), wantErr: "GITHUB_APP_PRIVATE_KEY"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -77,7 +88,7 @@ func TestLoad(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 				}
-				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery, sentinelAPIKey} {
+				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery, sentinelAPIKey, sentinelGitHubKey} {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("Load() error leaks %q", secret)
 					}
@@ -93,8 +104,11 @@ func TestLoad(t *testing.T) {
 				string(got.AdminUserID) != tt.env["MATRIX_ADMIN_USER_ID"] ||
 				got.PickleKey != tt.env["MATRIX_PICKLE_KEY"] ||
 				got.RecoveryPassphrase != tt.env["MATRIX_RECOVERY_PASSPHRASE"] ||
-				got.AnthropicAPIKey != tt.env["ANTHROPIC_API_KEY"] {
-				t.Errorf("Load() = {%s %s %s}, want the values from the env", got.HomeserverURL, got.UserID, got.AdminUserID)
+				got.AnthropicAPIKey != tt.env["ANTHROPIC_API_KEY"] ||
+				got.GitHubAppID != AppID(7) ||
+				got.GitHubAppKey != tt.env["GITHUB_APP_PRIVATE_KEY"] ||
+				got.GitHubOwner != "stoganet" {
+				t.Errorf("Load() = {%s %s %s %d}, want the values from the env", got.HomeserverURL, got.UserID, got.AdminUserID, got.GitHubAppID)
 			}
 		})
 	}
