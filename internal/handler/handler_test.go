@@ -136,6 +136,7 @@ func TestHandleEventAgentError(t *testing.T) {
 	}{
 		{name: "refused", err: fmt.Errorf("complete: %w", agent.ErrRefused), want: []string{"typing", "reply: I can't help with that.", "stop typing"}},
 		{name: "busy", err: agent.ErrBusy, want: []string{"typing", "stop typing"}},
+		{name: "too many rounds", err: fmt.Errorf("complete: %w", agent.ErrTooManyRounds), want: []string{"typing", "reply: That needed too many steps. Try a narrower question.", "stop typing"}},
 		{name: "truncated", err: fmt.Errorf("complete: %w", agent.ErrTruncated), want: []string{"typing", failed, "stop typing"}},
 		{name: "no answer", err: fmt.Errorf("complete: %w", agent.ErrNoAnswer), want: []string{"typing", failed, "stop typing"}},
 		{name: "other", err: errors.New("load history: disk full"), want: []string{"typing", failed, "stop typing"}},

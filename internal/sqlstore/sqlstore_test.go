@@ -81,7 +81,7 @@ func TestAddEntriesAndLoad(t *testing.T) {
 			s := open(t)
 			for c, batches := range tt.appends {
 				for _, batch := range batches {
-					if err := s.AddEntries(t.Context(), c, nil, batch[0], batch[1]); err != nil {
+					if err := s.AddEntries(t.Context(), c, nil, []agent.Entry{batch[0], batch[1]}); err != nil {
 						t.Fatalf("AddEntries() error = %v", err)
 					}
 				}
@@ -103,7 +103,7 @@ func TestAddEntriesKeepsBytes(t *testing.T) {
 	t.Parallel()
 	s := open(t)
 	want := agent.Entry(`{"type":"thinking","signature":"abcé","thinking":""}`)
-	if err := s.AddEntries(t.Context(), thread, nil, want, entry("reply")); err != nil {
+	if err := s.AddEntries(t.Context(), thread, nil, []agent.Entry{want, entry("reply")}); err != nil {
 		t.Fatalf("AddEntries() error = %v", err)
 	}
 
@@ -132,7 +132,7 @@ func TestAddEntriesRejectsInvalidJSON(t *testing.T) {
 			t.Parallel()
 			s := open(t)
 
-			err := s.AddEntries(t.Context(), thread, nil, entry("a"), tt.bad)
+			err := s.AddEntries(t.Context(), thread, nil, []agent.Entry{entry("a"), tt.bad})
 
 			if err == nil {
 				t.Fatal("AddEntries() error = nil, want an error")
@@ -155,7 +155,7 @@ func TestAddEntriesConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, writers)
 	for i := range writers {
-		wg.Go(func() { errs[i] = s.AddEntries(t.Context(), thread, nil, entry("x"), entry("y")) })
+		wg.Go(func() { errs[i] = s.AddEntries(t.Context(), thread, nil, []agent.Entry{entry("x"), entry("y")}) })
 	}
 	wg.Wait()
 	for i, err := range errs {
@@ -228,7 +228,7 @@ func TestAddEntriesMarksMessagesSent(t *testing.T) {
 	a, b := message("$a", "first", 0), message("$b", "second", time.Second)
 	addMessages(t, s, thread, a, b)
 
-	if err := s.AddEntries(t.Context(), thread, []agent.Message{a}, entry("prompt"), entry("reply")); err != nil {
+	if err := s.AddEntries(t.Context(), thread, []agent.Message{a}, []agent.Entry{entry("prompt"), entry("reply")}); err != nil {
 		t.Fatalf("AddEntries() error = %v", err)
 	}
 
@@ -266,11 +266,11 @@ func TestAddEntriesRejectsMessagesNotUnsent(t *testing.T) {
 			s := open(t)
 			addMessages(t, s, otherThread, message("$other", "x", 0))
 			addMessages(t, s, thread, message("$done", "x", 0))
-			if err := s.AddEntries(t.Context(), thread, []agent.Message{message("$done", "x", 0)}, entry("a"), entry("b")); err != nil {
+			if err := s.AddEntries(t.Context(), thread, []agent.Message{message("$done", "x", 0)}, []agent.Entry{entry("a"), entry("b")}); err != nil {
 				t.Fatalf("AddEntries() setup error = %v", err)
 			}
 
-			err := s.AddEntries(t.Context(), thread, []agent.Message{tt.sent}, entry("c"), entry("d"))
+			err := s.AddEntries(t.Context(), thread, []agent.Message{tt.sent}, []agent.Entry{entry("c"), entry("d")})
 
 			if err == nil {
 				t.Fatal("AddEntries() error = nil, want an error")
@@ -293,7 +293,7 @@ func TestDeleteMessages(t *testing.T) {
 	other := message("$other", "o", 0)
 	addMessages(t, s, thread, a, b, sent)
 	addMessages(t, s, otherThread, other)
-	if err := s.AddEntries(t.Context(), thread, []agent.Message{sent}, entry("p"), entry("r")); err != nil {
+	if err := s.AddEntries(t.Context(), thread, []agent.Message{sent}, []agent.Entry{entry("p"), entry("r")}); err != nil {
 		t.Fatalf("AddEntries() error = %v", err)
 	}
 
@@ -327,5 +327,44 @@ func TestAddMessageRequiresEventID(t *testing.T) {
 	}
 	if got := unsent(t, s, thread); len(got) != 0 {
 		t.Errorf("unsent = %+v, want nothing stored", got)
+	}
+}
+
+func TestAddEntriesKeepsTurnOrder(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	sent := message("$a", "a", 0)
+	if err := s.AddMessage(t.Context(), thread, sent); err != nil {
+		t.Fatalf("AddMessage() error = %v", err)
+	}
+	turn := []agent.Entry{entry("prompt"), entry("call"), entry("result"), entry("answer")}
+
+	if err := s.AddEntries(t.Context(), thread, []agent.Message{sent}, turn); err != nil {
+		t.Fatalf("AddEntries() error = %v", err)
+	}
+
+	entries, unsent, err := s.Load(t.Context(), thread)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(entries) != len(turn) {
+		t.Fatalf("entries = %d, want %d", len(entries), len(turn))
+	}
+	for i := range turn {
+		if string(entries[i]) != string(turn[i]) {
+			t.Errorf("entry %d = %s, want %s", i, entries[i], turn[i])
+		}
+	}
+	if len(unsent) != 0 {
+		t.Errorf("unsent = %v, want none", unsent)
+	}
+}
+
+func TestAddEntriesRejectsEmptyTurn(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+
+	if err := s.AddEntries(t.Context(), thread, nil, nil); err == nil {
+		t.Fatal("AddEntries() error = nil, want an error")
 	}
 }

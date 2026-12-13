@@ -27,7 +27,7 @@ import (
 
 var version = "dev"
 
-const agentTimeout = 5 * time.Minute
+const agentTimeout = 10 * time.Minute
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -84,7 +84,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	if err != nil {
 		return fmt.Errorf("history store: %w", err)
 	}
-	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout)
+	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, nil)
 
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,

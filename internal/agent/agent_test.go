@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/rs/zerolog"
 )
 
 var (
@@ -43,7 +46,7 @@ func lastText(entries []Entry) string {
 
 func echo(_ context.Context, entries []Entry) (Completion, error) {
 	text := "re: " + lastText(entries)
-	return Completion{Entry: encode(turn{Role: "assistant", Text: text}), Text: text}, nil
+	return Completion{Entries: []Entry{encode(turn{Role: "assistant", Text: text})}, Text: text}, nil
 }
 
 func fail(context.Context, []Entry) (Completion, error) { return Completion{}, errModel }
@@ -73,6 +76,7 @@ type fakeModel struct {
 	encoded [][]Message
 	calls   []string
 	sizes   []int
+	tools   [][]Tool
 }
 
 // Encode joins collected texts with "|" so tests can see which messages went into one turn.
@@ -90,10 +94,11 @@ func (m *fakeModel) Encode(msgs []Message) (Entry, error) {
 	return encode(turn{Role: "user", Text: strings.Join(texts, "|")}), nil
 }
 
-func (m *fakeModel) Complete(ctx context.Context, entries []Entry) (Completion, error) {
+func (m *fakeModel) Complete(ctx context.Context, entries []Entry, tools []Tool) (Completion, error) {
 	m.mu.Lock()
 	m.calls = append(m.calls, lastText(entries))
 	m.sizes = append(m.sizes, len(entries))
+	m.tools = append(m.tools, tools)
 	m.mu.Unlock()
 	return m.complete(ctx, entries)
 }
@@ -142,7 +147,7 @@ func (h *fakeStore) Load(_ context.Context, t Thread) ([]Entry, []Message, error
 	return slices.Clone(h.threads[t]), unsent, nil
 }
 
-func (h *fakeStore) AddEntries(ctx context.Context, t Thread, sent []Message, prompt, reply Entry) error {
+func (h *fakeStore) AddEntries(ctx context.Context, t Thread, sent []Message, entries []Entry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -151,7 +156,7 @@ func (h *fakeStore) AddEntries(ctx context.Context, t Thread, sent []Message, pr
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.threads[t] = append(h.threads[t], prompt, reply)
+	h.threads[t] = append(h.threads[t], entries...)
 	for _, s := range sent {
 		for i, m := range h.messages[t] {
 			if m.msg.EventID == s.EventID {
@@ -197,7 +202,7 @@ func setup(complete completeFunc) *env {
 			messages: map[Thread][]storedMessage{},
 		},
 	}
-	e.agent = New(e.model, e.store, time.Minute)
+	e.agent = New(e.model, e.store, time.Minute, nil)
 	return e
 }
 
@@ -289,7 +294,7 @@ func TestAnswerOneTurn(t *testing.T) {
 		{
 			name: "completion has no text",
 			complete: func(context.Context, []Entry) (Completion, error) {
-				return Completion{Entry: encode(turn{Role: "assistant"})}, nil
+				return Completion{Entries: []Entry{encode(turn{Role: "assistant"})}}, nil
 			},
 			wantErr:   true,
 			wantCalls: hi,
@@ -467,6 +472,7 @@ func TestAnswerDropsMessagesThatCannotSucceed(t *testing.T) {
 		{name: "refused", err: ErrRefused, wantCalls: []string{"a", "b"}},
 		{name: "cut off", err: ErrTruncated, wantCalls: []string{"a", "b"}},
 		{name: "no answer", err: ErrNoAnswer, wantCalls: []string{"a", "b"}},
+		{name: "too many rounds", err: ErrTooManyRounds, wantCalls: []string{"a", "b"}},
 		{name: "temporary failure keeps them", err: errModel, wantCalls: []string{"a", "a|b"}},
 		{name: "delete fails", err: ErrRefused, deleteErr: errDelete, wantCalls: []string{"a", "a|b"}},
 	}
@@ -523,4 +529,199 @@ func TestAnswerSendsReplyWhenShutdownStarts(t *testing.T) {
 	}
 
 	e.check(t, []string{"re: hi"}, []string{"user:hi", "assistant:re: hi"}, nil)
+}
+
+type fakeTool struct {
+	name string
+	out  string
+	err  error
+}
+
+func (f fakeTool) Name() string            { return f.name }
+func (f fakeTool) Description() string     { return "test tool" }
+func (f fakeTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (f fakeTool) Run(context.Context, json.RawMessage) (string, error) {
+	return f.out, f.err
+}
+
+func TestAnswerGivesToolsToModel(t *testing.T) {
+	t.Parallel()
+	e := setup(echo)
+	e.agent = New(e.model, e.store, time.Minute, []Tool{fakeTool{name: "a"}, fakeTool{name: "b"}})
+
+	if err := e.answer(t, thread, "hi"); err != nil {
+		t.Fatalf("Answer() error = %v", err)
+	}
+
+	if len(e.model.tools) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(e.model.tools))
+	}
+	var names []string
+	for _, tool := range e.model.tools[0] {
+		names = append(names, tool.Name())
+	}
+	if !slices.Equal(names, []string{"a", "b"}) {
+		t.Errorf("tools = %v, want [a b]", names)
+	}
+}
+
+func TestAnswerStoresWholeTurn(t *testing.T) {
+	t.Parallel()
+	e := setup(func(context.Context, []Entry) (Completion, error) {
+		return Completion{
+			Entries: []Entry{
+				encode(turn{Role: "assistant", Text: "call"}),
+				encode(turn{Role: "user", Text: "result"}),
+				encode(turn{Role: "assistant", Text: "done"}),
+			},
+			Text: "done",
+		}, nil
+	})
+
+	if err := e.answer(t, thread, "hi"); err != nil {
+		t.Fatalf("Answer() error = %v", err)
+	}
+
+	e.check(t, []string{"done"}, []string{"user:hi", "assistant:call", "user:result", "assistant:done"}, nil)
+}
+
+func TestToolOutputIsCapped(t *testing.T) {
+	t.Parallel()
+	keep := maxToolOutput - len(truncatedNote)
+	tests := []struct {
+		name string
+		out  string
+		want string
+	}{
+		{name: "at the limit", out: strings.Repeat("a", maxToolOutput), want: strings.Repeat("a", maxToolOutput)},
+		{name: "over the limit", out: strings.Repeat("a", maxToolOutput+1), want: strings.Repeat("a", keep) + truncatedNote},
+		{
+			name: "cut inside a character",
+			out:  strings.Repeat("a", keep-1) + "ä" + strings.Repeat("a", maxToolOutput),
+			want: strings.Repeat("a", keep-1) + truncatedNote,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			a := New(nil, nil, time.Minute, []Tool{fakeTool{name: "big", out: tt.out}})
+
+			got, err := a.tools[0].Run(t.Context(), nil)
+
+			if err != nil || got != tt.want {
+				t.Errorf("Run() = %d bytes ending %q, %v; want %d bytes ending %q", len(got), got[max(0, len(got)-20):], err, len(tt.want), tt.want[max(0, len(tt.want)-20):])
+			}
+		})
+	}
+}
+
+func TestToolErrorPassesThroughCap(t *testing.T) {
+	t.Parallel()
+	errTool := errors.New("not found")
+	a := New(nil, nil, time.Minute, []Tool{fakeTool{name: "x", err: errTool}})
+
+	if _, err := a.tools[0].Run(t.Context(), nil); !errors.Is(err, errTool) {
+		t.Errorf("Run() error = %v, want %v", err, errTool)
+	}
+}
+
+func TestToolErrorIsCapped(t *testing.T) {
+	t.Parallel()
+	a := New(nil, nil, time.Minute, []Tool{fakeTool{name: "x", err: errors.New(strings.Repeat("e", maxToolOutput+1))}})
+
+	_, err := a.tools[0].Run(t.Context(), nil)
+
+	if want := strings.Repeat("e", maxToolOutput-len(truncatedNote)) + truncatedNote; err == nil || err.Error() != want {
+		t.Errorf("Run() error is %d bytes, want %d", len(fmt.Sprint(err)), len(want))
+	}
+}
+
+func TestToolRunIsLogged(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		tool      fakeTool
+		wantLevel string
+		wantErr   string
+	}{
+		{name: "success", tool: fakeTool{name: "read_file", out: "abc"}, wantLevel: "info"},
+		{name: "failure", tool: fakeTool{name: "read_file", err: errors.New("not found")}, wantLevel: "warn", wantErr: "not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			ctx := zerolog.New(&buf).WithContext(t.Context())
+			a := New(nil, nil, time.Minute, []Tool{tt.tool})
+
+			_, _ = a.tools[0].Run(ctx, json.RawMessage(`{"secret":"user data"}`)) // The log is what this test checks.
+
+			var got struct {
+				Level       string   `json:"level"`
+				Message     string   `json:"message"`
+				Tool        string   `json:"tool"`
+				OutputBytes int      `json:"output_bytes"`
+				Error       string   `json:"error"`
+				Duration    *float64 `json:"duration"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Fatalf("log %q: %v", buf.String(), err)
+			}
+			if got.Level != tt.wantLevel || got.Message != "tool ran" || got.Tool != "read_file" || got.Error != tt.wantErr || got.Duration == nil {
+				t.Errorf("log = %s", buf.String())
+			}
+			if got.OutputBytes != len(tt.tool.out) {
+				t.Errorf("output_bytes = %d, want %d", got.OutputBytes, len(tt.tool.out))
+			}
+			if strings.Contains(buf.String(), "user data") {
+				t.Error("log contains the tool input")
+			}
+		})
+	}
+}
+
+func TestAnswerAfterTimeout(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		shutdown  bool
+		wantErr   error
+		wantCalls []string
+	}{
+		{name: "turn timeout drops the messages", wantErr: ErrNoAnswer, wantCalls: []string{"a", "b"}},
+		{name: "shutdown keeps them", shutdown: true, wantErr: context.Canceled, wantCalls: []string{"a", "a|b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var once sync.Once
+				e := setup(func(c context.Context, entries []Entry) (Completion, error) {
+					first := false
+					once.Do(func() { first = true })
+					if !first {
+						return echo(c, entries)
+					}
+					if tt.shutdown {
+						cancel()
+					}
+					<-c.Done()
+					return Completion{}, c.Err()
+				})
+
+				err := e.agent.Answer(ctx, thread, Message{EventID: "$event1", Sender: "alice", Text: "a", Sent: sentAt}, e.send)
+
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("Answer() error = %v, want %v", err, tt.wantErr)
+				}
+				if err := e.agent.Answer(t.Context(), thread, Message{EventID: "$event2", Sender: "alice", Text: "b", Sent: sentAt}, e.send); err != nil {
+					t.Fatalf("Answer() after the timeout error = %v", err)
+				}
+				last := tt.wantCalls[1]
+				e.check(t, []string{"re: " + last}, []string{"user:" + last, "assistant:re: " + last}, tt.wantCalls)
+			})
+		})
+	}
 }

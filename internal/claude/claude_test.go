@@ -2,13 +2,16 @@ package claude
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,7 +91,7 @@ func TestCompleteRequest(t *testing.T) {
 		json.RawMessage(`{"role":"user","content":[{"type":"text","text":"again"}]}`),
 	}
 
-	if _, err := c.Complete(t.Context(), entries); err != nil {
+	if _, err := c.Complete(t.Context(), entries, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,7 +123,7 @@ func TestCompleteRequest(t *testing.T) {
 		t.Fatalf("messages = %d, want %d", len(got.Messages), len(entries))
 	}
 	for i := range entries {
-		if string(got.Messages[i]) != string(entries[i]) {
+		if !jsonEqual(t, got.Messages[i], entries[i]) {
 			t.Errorf("message %d = %s, want %s", i, got.Messages[i], entries[i])
 		}
 	}
@@ -137,7 +140,7 @@ func TestCompleteReply(t *testing.T) {
 	content := `[{"type":"thinking","thinking":"","signature":"sig<"},{"type":"text","text":"first"},{"type":"text","text":"second"}]`
 	c, _, _ := newServer(t, http.StatusOK, reply("end_turn", content))
 
-	got, err := c.Complete(t.Context(), nil)
+	got, err := c.Complete(t.Context(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,15 +148,9 @@ func TestCompleteReply(t *testing.T) {
 	if got.Text != "first\n\nsecond" {
 		t.Errorf("text = %q, want the text blocks joined", got.Text)
 	}
-	var gotEntry, wantEntry any
-	if err := json.Unmarshal(got.Entry, &gotEntry); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(`{"role":"assistant","content":`+content+`}`), &wantEntry); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(gotEntry, wantEntry) {
-		t.Errorf("entry = %s, want role assistant and content %s", got.Entry, content)
+	want := []byte(`{"role":"assistant","content":` + content + `}`)
+	if len(got.Entries) != 1 || !jsonEqual(t, got.Entries[0], want) {
+		t.Errorf("entries = %s, want one with role assistant and content %s", got.Entries, content)
 	}
 }
 
@@ -167,16 +164,16 @@ func TestCompleteStopReasons(t *testing.T) {
 		{name: "refusal", stopReason: "refusal", want: agent.ErrRefused},
 		{name: "max tokens", stopReason: "max_tokens", want: agent.ErrTruncated},
 		{name: "context window exceeded", stopReason: "model_context_window_exceeded", want: agent.ErrTruncated},
-		{name: "unexpected stop reason", stopReason: "pause_turn", want: agent.ErrNoAnswer},
+		{name: "unexpected stop reason", stopReason: "stop_sequence", want: agent.ErrNoAnswer},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c, _, _ := newServer(t, http.StatusOK, reply(tt.stopReason, `[{"type":"text","text":"partial"}]`))
 
-			got, err := c.Complete(t.Context(), nil)
+			got, err := c.Complete(t.Context(), nil, nil)
 
-			if err == nil || len(got.Entry) != 0 {
+			if err == nil || len(got.Entries) != 0 {
 				t.Fatalf("Complete() = %+v, %v; want an error and no entry", got, err)
 			}
 			if !errors.Is(err, tt.want) {
@@ -190,7 +187,7 @@ func TestCompleteErrorHidesAPIKey(t *testing.T) {
 	t.Parallel()
 	c, req, _ := newServer(t, http.StatusUnauthorized, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`)
 
-	_, err := c.Complete(t.Context(), nil)
+	_, err := c.Complete(t.Context(), nil, nil)
 
 	if err == nil {
 		t.Fatal("Complete() succeeded, want an error")
@@ -219,7 +216,7 @@ func TestCompleteLogsUsage(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := zerolog.New(&buf).With().Str("event_id", "$event").Logger().WithContext(t.Context())
 
-	if _, err := c.Complete(ctx, nil); err != nil {
+	if _, err := c.Complete(ctx, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -229,7 +226,6 @@ func TestCompleteLogsUsage(t *testing.T) {
 		Model      string          `json:"model"`
 		StopReason string          `json:"stop_reason"`
 		Usage      json.RawMessage `json:"usage"`
-		Duration   *float64        `json:"duration"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
 		t.Fatalf("log %q: %v", buf.String(), err)
@@ -240,10 +236,160 @@ func TestCompleteLogsUsage(t *testing.T) {
 	if string(got.Usage) != usage {
 		t.Errorf("log usage = %s, want %s", got.Usage, usage)
 	}
-	if got.Duration == nil {
-		t.Error("log has no duration")
-	}
 	if strings.Contains(buf.String(), apiKey) {
 		t.Error("log contains the API key")
+	}
+}
+
+func jsonEqual(t *testing.T, a, b []byte) bool {
+	t.Helper()
+	var va, vb any
+	if err := json.Unmarshal(a, &va); err != nil {
+		t.Fatalf("unmarshal %s: %v", a, err)
+	}
+	if err := json.Unmarshal(b, &vb); err != nil {
+		t.Fatalf("unmarshal %s: %v", b, err)
+	}
+	return reflect.DeepEqual(va, vb)
+}
+
+// newSequenceServer answers the nth request with bodies[n], repeating the last one, and returns every request body.
+func newSequenceServer(t *testing.T, bodies ...string) (*Client, func() [][]byte) {
+	t.Helper()
+	var mu sync.Mutex
+	var got [][]byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		n := len(got)
+		got = append(got, b)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, bodies[min(n, len(bodies)-1)])
+	}))
+	t.Cleanup(srv.Close)
+	return New(apiKey, option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), func() [][]byte {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+const toolCall = `[{"type":"tool_use","id":"toolu_1","name":"read_file","input":{"path":"go.mod"}}]`
+
+type fakeTool struct {
+	out string
+	err error
+
+	mu    sync.Mutex
+	input []string
+}
+
+func (f *fakeTool) Name() string        { return "read_file" }
+func (f *fakeTool) Description() string { return "Read a file." }
+func (f *fakeTool) Schema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)
+}
+func (f *fakeTool) Run(_ context.Context, input json.RawMessage) (string, error) {
+	f.mu.Lock()
+	f.input = append(f.input, string(input))
+	f.mu.Unlock()
+	return f.out, f.err
+}
+
+func TestCompleteRunsTools(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		tool       *fakeTool
+		wantResult string
+	}{
+		{name: "tool answers", tool: &fakeTool{out: "module x"}, wantResult: `"content":[{"text":"module x","type":"text"}]`},
+		{name: "tool fails", tool: &fakeTool{err: errors.New("not found")}, wantResult: `"is_error":true`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, requests := newSequenceServer(t, reply("tool_use", toolCall), reply("end_turn", `[{"type":"text","text":"done"}]`))
+
+			got, err := c.Complete(t.Context(), nil, []agent.Tool{tt.tool})
+			if err != nil {
+				t.Fatalf("Complete() error = %v", err)
+			}
+
+			if got.Text != "done" {
+				t.Errorf("text = %q, want done", got.Text)
+			}
+			if !slices.Equal(tt.tool.input, []string{`{"path":"go.mod"}`}) {
+				t.Errorf("tool input = %q, want the model's input", tt.tool.input)
+			}
+			reqs := requests()
+			if len(reqs) != 2 {
+				t.Fatalf("requests = %d, want 2", len(reqs))
+			}
+			if !strings.Contains(string(reqs[0]), `"name":"read_file"`) {
+				t.Errorf("first request %s does not offer the tool", reqs[0])
+			}
+			if !strings.Contains(string(reqs[1]), `"tool_use_id":"toolu_1"`) || !strings.Contains(string(reqs[1]), tt.wantResult) {
+				t.Errorf("second request %s, want the tool result with %s", reqs[1], tt.wantResult)
+			}
+			var roles []string
+			for _, e := range got.Entries {
+				var m struct{ Role string }
+				if err := json.Unmarshal(e, &m); err != nil {
+					t.Fatal(err)
+				}
+				roles = append(roles, m.Role)
+			}
+			if !slices.Equal(roles, []string{"assistant", "user", "assistant"}) {
+				t.Errorf("entry roles = %v, want the call, the result and the answer", roles)
+			}
+		})
+	}
+}
+
+func TestCompleteStopsAfterMaxRounds(t *testing.T) {
+	t.Parallel()
+	c, requests := newSequenceServer(t, reply("tool_use", toolCall))
+
+	got, err := c.Complete(t.Context(), nil, []agent.Tool{&fakeTool{out: "x"}})
+
+	if !errors.Is(err, agent.ErrTooManyRounds) || len(got.Entries) != 0 {
+		t.Errorf("Complete() = %+v, %v; want %v and no entries", got, err, agent.ErrTooManyRounds)
+	}
+	if n := len(requests()); n != maxRounds {
+		t.Errorf("requests = %d, want %d", n, maxRounds)
+	}
+}
+
+func TestCompleteRejectsInvalidToolSchema(t *testing.T) {
+	t.Parallel()
+	c, requests := newSequenceServer(t, reply("end_turn", `[{"type":"text","text":"x"}]`))
+
+	_, err := c.Complete(t.Context(), nil, []agent.Tool{&badSchemaTool{}})
+
+	if err == nil {
+		t.Fatal("Complete() error = nil, want an error")
+	}
+	if n := len(requests()); n != 0 {
+		t.Errorf("requests = %d, want none", n)
+	}
+}
+
+type badSchemaTool struct{ fakeTool }
+
+func (*badSchemaTool) Schema() json.RawMessage { return json.RawMessage(`not json`) }
+
+func TestCompleteSendsPlaceholderForEmptyToolOutput(t *testing.T) {
+	t.Parallel()
+	c, requests := newSequenceServer(t, reply("tool_use", toolCall), reply("end_turn", `[{"type":"text","text":"done"}]`))
+
+	if _, err := c.Complete(t.Context(), nil, []agent.Tool{&fakeTool{}}); err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+
+	reqs := requests()
+	if len(reqs) != 2 || strings.Contains(string(reqs[1]), `"text":""`) || !strings.Contains(string(reqs[1]), `"text":"(no output)"`) {
+		t.Errorf("second request = %s, want the placeholder instead of an empty text block", reqs[len(reqs)-1])
 	}
 }

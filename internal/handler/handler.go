@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	replyUnverified = "Verify this device to use the bot."
-	replyPlaintext  = "I only answer in encrypted rooms."
-	replyRefused    = "I can't help with that."
-	replyFailed     = "Something went wrong."
-	replyTooLong    = "That message is too long."
+	replyUnverified    = "Verify this device to use the bot."
+	replyPlaintext     = "I only answer in encrypted rooms."
+	replyRefused       = "I can't help with that."
+	replyFailed        = "Something went wrong."
+	replyTooLong       = "That message is too long."
+	replyTooManyRounds = "That needed too many steps. Try a narrower question."
 
 	maxMessageChars = 4000
 )
@@ -77,6 +78,9 @@ func (h Handler) answer(ctx context.Context, r matrix.Replier, l zerolog.Logger,
 		l.Info().Err(err).Msg("answer stopped by shutdown")
 	case errors.Is(err, agent.ErrBusy):
 		l.Info().Msg("thread busy, message kept for the next turn")
+	case errors.Is(err, agent.ErrTooManyRounds):
+		l.Warn().Err(err).Msg("failed to answer")
+		h.reply(ctx, r, l, replyTooManyRounds)
 	case errors.Is(err, agent.ErrRefused):
 		l.Warn().Err(err).Msg("failed to answer")
 		h.reply(ctx, r, l, replyRefused)
