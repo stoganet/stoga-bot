@@ -111,6 +111,25 @@ func (c *Client) Tools() []agent.Tool {
 				`"required":["repo","query"],"additionalProperties":false}`),
 			run: c.searchCode,
 		},
+		tool{
+			name: "open_pull_request",
+			description: "Open a pull request in a Stoganet repository. It creates a new branch named " + branchPrefix + "<branch> from the default branch, " +
+				"commits the given files there as one commit, and opens a pull request into the default branch for a person to review and merge. " +
+				"Each file is given whole, as its full new content; read the current file first and change only what the fix needs. " +
+				"It cannot delete files, push to an existing branch, or change files under .github/workflows. " +
+				"Only call it when the person asked for this change.",
+			schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"repo":{"type":"string","description":"Repository name, for example stoga-bot"},` +
+				`"branch":{"type":"string","description":"Short new branch name: lowercase letters, digits and hyphens, for example fix-typing-timeout"},` +
+				`"title":{"type":"string","description":"Conventional commit title, for example fix(matrix): stop typing when the turn fails"},` +
+				`"body":{"type":"string","description":"Pull request description in Markdown: what changes and why"},` +
+				`"files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{` +
+				`"path":{"type":"string","description":"File path, for example internal/matrix/typing.go"},` +
+				`"content":{"type":"string","description":"The file's full new content"}},` +
+				`"required":["path","content"],"additionalProperties":false}}},` +
+				`"required":["repo","branch","title","body","files"],"additionalProperties":false}`),
+			run: c.openPullRequest,
+		},
 	}
 }
 
@@ -185,6 +204,7 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 	}
 	if err != nil {
 		// GetBranch returns a plain error for a failed status, so the status is rebuilt from resp.
+		// TODO: drop this once https://github.com/google/go-github/pull/4763 is released.
 		// A 200 with an error means the body could not be decoded, which is not an HTTP failure.
 		if resp != nil && resp.StatusCode != http.StatusOK {
 			err = &gh.ErrorResponse{Response: resp.Response}

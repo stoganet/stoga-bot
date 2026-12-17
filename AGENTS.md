@@ -24,8 +24,8 @@ Chat bot for Stoganet users. Users ask in plain language; the bot uses the Claud
 - Safety is enforced in code, never in the prompt. Assume the model can be talked into calling any tool it is given.
 - The allowlist is checked before any model call. Unknown senders get no reply and cost no tokens.
 - The acting user comes from the chat update, never from model tool arguments.
-- A tool that changes state returns a proposal; it runs only after the user confirms in the chat UI, checked in code.
+- A tool that changes state runs only on the user's request and only where it can be undone and is reviewed before it takes effect, such as a pull request from a new `stoga-bot/` branch. Anything else (pushing to an existing branch, merging, media requests) returns a proposal that runs only after the user confirms in the chat UI, checked in code.
 - No tool deletes anything, changes app settings, or touches the filesystem. Where a service has its own per-user limits or approval (e.g. Jellyseerr for media requests), tools go through it.
 - Tool output structs are separate from API structs and trimmed for the model.
-- Every tool has tests: output mapping, the confirmation gate for writes, and a check that no secret appears in output or logs.
+- Every tool has tests: output mapping, the limits on what a write may touch (and its confirmation gate, where it has one), and a check that no secret appears in output or logs.
 - Conventional commits (`feat:`, `fix:`, `chore:`, ...).
