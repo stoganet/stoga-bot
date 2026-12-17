@@ -366,10 +366,12 @@ func TestToolsHideToken(t *testing.T) {
 	}
 
 	inputs := map[string]string{
-		"list_repos":  `{}`,
-		"list_files":  `{"repo":"app"}`,
-		"read_file":   `{"repo":"app","path":"go.mod"}`,
-		"search_code": `{"repo":"app","query":"x"}`,
+		"list_repos":         `{}`,
+		"list_files":         `{"repo":"app"}`,
+		"read_file":          `{"repo":"app","path":"go.mod"}`,
+		"search_code":        `{"repo":"app","query":"x"}`,
+		"list_pull_requests": `{"repo":"app"}`,
+		"get_pull_request":   `{"repo":"app","number":1}`,
 		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
 			`"files":[{"path":"a.go","content":"package a\n"}]}`,
 	}
@@ -486,10 +488,12 @@ func TestToolsRejectUnknownFields(t *testing.T) {
 	t.Parallel()
 	c, f := newTestClient(t)
 	inputs := map[string]string{
-		"list_repos":  `{"owner":"someone"}`,
-		"list_files":  `{"repo":"app","owner":"someone"}`,
-		"read_file":   `{"repo":"app","path":"go.mod","ref":"other"}`,
-		"search_code": `{"repo":"app","query":"x","org":"someone"}`,
+		"list_repos":         `{"owner":"someone"}`,
+		"list_files":         `{"repo":"app","owner":"someone"}`,
+		"read_file":          `{"repo":"app","path":"go.mod","ref":"other"}`,
+		"search_code":        `{"repo":"app","query":"x","org":"someone"}`,
+		"list_pull_requests": `{"repo":"app","author":"someone"}`,
+		"get_pull_request":   `{"repo":"app","number":1,"ref":"x"}`,
 		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
 			`"files":[{"path":"a.go","content":"x"}],"base":"main"}`,
 	}

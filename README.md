@@ -32,4 +32,4 @@ All configuration comes from environment variables. Nothing secret is stored in 
 | `GITHUB_OWNER` | GitHub organization whose public repositories the bot may read, `stoganet` by default |
 | `DATA_DIR` | Directory for the bot's database, `/data` by default |
 
-Install the GitHub App on `GITHUB_OWNER` with read and write access to Contents and Pull requests, read access to Metadata, and no access to Actions or Workflows. The bot writes only to new branches named `stoga-bot/...`; protect the default branch so changes reach it only through a reviewed pull request.
+Install the GitHub App on `GITHUB_OWNER` with read and write access to Contents and Pull requests, read access to Metadata and Checks, and no access to Actions or Workflows. The bot writes only to new branches named `stoga-bot/...`; protect the default branch so changes reach it only through a reviewed pull request.
