@@ -15,6 +15,7 @@ import (
 
 const (
 	branchPrefix      = "stoga-bot/"
+	botLogin          = "stoga-bot[bot]"
 	maxChangedFiles   = 20
 	maxChangeBytes    = 1 << 20
 	maxTitleBytes     = 200
@@ -166,6 +167,9 @@ func (c *Client) updatePullRequest(ctx context.Context, input json.RawMessage) (
 	branch := pr.GetHead().GetRef()
 	if !strings.EqualFold(pr.GetHead().GetRepo().GetFullName(), c.owner+"/"+repo.name) || !strings.HasPrefix(branch, branchPrefix) {
 		return "", fmt.Errorf("pull request #%d is not from a %s branch, so it cannot be changed", in.Number, branchPrefix)
+	}
+	if !isBot(pr.GetUser()) || pr.GetUser().GetLogin() != botLogin {
+		return "", fmt.Errorf("pull request #%d was not opened by the bot, so it cannot be changed", in.Number)
 	}
 	if pr.GetState() != "open" {
 		return "", fmt.Errorf("pull request #%d is not open", in.Number)

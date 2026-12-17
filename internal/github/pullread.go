@@ -23,7 +23,7 @@ const (
 
 var (
 	trustedAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR"}
-	trustedBots         = []string{"coderabbitai[bot]", "stoga-bot[bot]"}
+	trustedBots         = []string{"coderabbitai[bot]", botLogin}
 	htmlComment         = regexp.MustCompile(`(?s)<!--.*?-->`)
 )
 

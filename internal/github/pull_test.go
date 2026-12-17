@@ -15,6 +15,8 @@ import (
 	"go.mau.fi/util/exsync"
 )
 
+const bot = `"user":{"login":"stoga-bot[bot]","type":"Bot"},`
+
 // fakeRepo acts as GitHub for the repository stoganet/app, whose default branch main is at commit base-commit.
 type fakeRepo struct {
 	mu          sync.Mutex
@@ -46,14 +48,20 @@ func (f *fakeRepo) handler(w http.ResponseWriter, r *http.Request) {
 	case "GET /repos/stoganet/app/branches/main":
 		body = `{"commit":{"sha":"base-commit","commit":{"tree":{"sha":"base-tree"}}}}`
 	case "GET /repos/stoganet/app/pulls/12":
-		body = `{"number":12,"state":"open","html_url":"https://github.com/stoganet/app/pull/12",` +
+		body = `{"number":12,"state":"open","html_url":"https://github.com/stoganet/app/pull/12",` + bot +
 			`"head":{"ref":"stoga-bot/fix-x","sha":"head-commit","repo":{"full_name":"stoganet/app"}}}`
 	case "GET /repos/stoganet/app/pulls/13":
-		body = `{"number":13,"state":"open","head":{"ref":"stoga-bot/fix-x","sha":"fork-commit","repo":{"full_name":"someone/app"}}}`
+		body = `{"number":13,"state":"open",` + bot + `"head":{"ref":"stoga-bot/fix-x","sha":"fork-commit","repo":{"full_name":"someone/app"}}}`
 	case "GET /repos/stoganet/app/pulls/14":
-		body = `{"number":14,"state":"open","head":{"ref":"feat/x","sha":"other-commit","repo":{"full_name":"stoganet/app"}}}`
+		body = `{"number":14,"state":"open",` + bot + `"head":{"ref":"feat/x","sha":"other-commit","repo":{"full_name":"stoganet/app"}}}`
 	case "GET /repos/stoganet/app/pulls/15":
-		body = `{"number":15,"state":"closed","head":{"ref":"stoga-bot/old","sha":"old-commit","repo":{"full_name":"stoganet/app"}}}`
+		body = `{"number":15,"state":"closed",` + bot + `"head":{"ref":"stoga-bot/old","sha":"old-commit","repo":{"full_name":"stoganet/app"}}}`
+	case "GET /repos/stoganet/app/pulls/16":
+		body = `{"number":16,"state":"open","user":{"login":"maintainer","type":"User"},` +
+			`"head":{"ref":"stoga-bot/fix-x","sha":"head-commit","repo":{"full_name":"stoganet/app"}}}`
+	case "GET /repos/stoganet/app/pulls/17":
+		body = `{"number":17,"state":"open","user":{"login":"stoga-bot[bot]","type":"User"},` +
+			`"head":{"ref":"stoga-bot/fix-x","sha":"head-commit","repo":{"full_name":"stoganet/app"}}}`
 	case "GET /repos/stoganet/app/git/commits/head-commit":
 		body = `{"sha":"head-commit","tree":{"sha":"base-tree"}}`
 	case "PATCH /repos/stoganet/app/git/refs/heads/stoga-bot/fix-x":
@@ -361,6 +369,8 @@ func TestUpdatePullRequestOnlyChangesOwnOpenBranches(t *testing.T) {
 		{name: "branch of a fork with the same name", number: 13, wantErr: "is not from a stoga-bot/ branch"},
 		{name: "branch without the prefix", number: 14, wantErr: "is not from a stoga-bot/ branch"},
 		{name: "closed pull request", number: 15, wantErr: "is not open"},
+		{name: "opened by a person", number: 16, wantErr: "not opened by the bot"},
+		{name: "person named like the bot", number: 17, wantErr: "not opened by the bot"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
