@@ -370,6 +370,8 @@ func TestToolsHideToken(t *testing.T) {
 		"list_files":  `{"repo":"app"}`,
 		"read_file":   `{"repo":"app","path":"go.mod"}`,
 		"search_code": `{"repo":"app","query":"x"}`,
+		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
+			`"files":[{"path":"a.go","content":"package a\n"}]}`,
 	}
 	for _, tl := range c.Tools() {
 		out, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()]))
@@ -488,6 +490,8 @@ func TestToolsRejectUnknownFields(t *testing.T) {
 		"list_files":  `{"repo":"app","owner":"someone"}`,
 		"read_file":   `{"repo":"app","path":"go.mod","ref":"other"}`,
 		"search_code": `{"repo":"app","query":"x","org":"someone"}`,
+		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
+			`"files":[{"path":"a.go","content":"x"}],"base":"main"}`,
 	}
 	for _, tl := range c.Tools() {
 		if _, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()])); err == nil {

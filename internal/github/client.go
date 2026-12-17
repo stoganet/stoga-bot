@@ -19,7 +19,8 @@ const (
 	forgetTimeout = 5 * time.Second
 )
 
-// Client reads the repositories of one GitHub owner as a GitHub App installation.
+// Client reads the public repositories of one GitHub owner, and opens pull requests in them, as a GitHub App
+// installation.
 type Client struct {
 	owner   string
 	baseURL string

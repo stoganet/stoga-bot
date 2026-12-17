@@ -1,0 +1,289 @@
+package github
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	gh "github.com/google/go-github/v88/github"
+	"go.mau.fi/util/exsync"
+)
+
+// fakeRepo acts as GitHub for the repository stoganet/app, whose default branch main is at commit base-commit.
+type fakeRepo struct {
+	mu        sync.Mutex
+	requests  []string
+	bodies    map[string]string
+	refExists bool
+	prFails   bool
+}
+
+func (f *fakeRepo) handler(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body) // A failed read leaves the body empty, which the test then reports.
+	f.mu.Lock()
+	key := r.Method + " " + r.URL.Path
+	f.requests = append(f.requests, key)
+	f.bodies[key] = string(b)
+	refExists, prFails := f.refExists, f.prFails
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	status, body := http.StatusOK, ""
+	switch key {
+	case "GET /repos/stoganet/app":
+		body = `{"name":"app","owner":{"login":"stoganet"},"default_branch":"main","size":10}`
+	case "GET /repos/stoganet/secret":
+		body = `{"name":"secret","owner":{"login":"stoganet"},"default_branch":"main","private":true}`
+	case "GET /repos/stoganet/empty":
+		body = `{"name":"empty","owner":{"login":"stoganet"},"default_branch":"main","size":0}`
+	case "GET /repos/stoganet/app/branches/main":
+		body = `{"commit":{"sha":"base-commit","commit":{"tree":{"sha":"base-tree"}}}}`
+	case "GET /repos/stoganet/app/git/trees/base-tree":
+		body = `{"tree":[` +
+			`{"path":"main.go","mode":"100644","type":"blob"},` +
+			`{"path":"run.sh","mode":"100755","type":"blob"},` +
+			`{"path":"link","mode":"120000","type":"blob"},` +
+			`{"path":"vendor/lib","mode":"160000","type":"commit"},` +
+			`{"path":"docs","mode":"040000","type":"tree"}]}`
+	case "GET /repos/stoganet/huge":
+		body = `{"name":"huge","owner":{"login":"stoganet"},"default_branch":"main","size":10}`
+	case "GET /repos/stoganet/huge/branches/main":
+		body = `{"commit":{"sha":"huge-commit","commit":{"tree":{"sha":"huge-tree"}}}}`
+	case "GET /repos/stoganet/huge/git/trees/huge-tree":
+		body = `{"truncated":true,"tree":[{"path":"main.go","mode":"100644","type":"blob"}]}`
+	case "POST /repos/stoganet/app/git/trees":
+		status, body = http.StatusCreated, `{"sha":"new-tree"}`
+	case "POST /repos/stoganet/app/git/commits":
+		status, body = http.StatusCreated, `{"sha":"new-commit"}`
+	case "POST /repos/stoganet/app/git/refs":
+		status, body = http.StatusCreated, `{"ref":"refs/heads/x"}`
+		if refExists {
+			status, body = http.StatusUnprocessableEntity, `{"message":"Reference already exists"}`
+		}
+	case "POST /repos/stoganet/app/pulls":
+		status, body = http.StatusCreated, `{"number":12,"html_url":"https://github.com/stoganet/app/pull/12"}`
+		if prFails {
+			status, body = http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`
+		}
+	default:
+		status, body = http.StatusNotFound, `{"message":"Not Found"}`
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(body)) // A failed write only fails the test request.
+}
+
+func (f *fakeRepo) writes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, r := range f.requests {
+		if !strings.HasPrefix(r, "GET ") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func newPullTestClient(t *testing.T) (*Client, *fakeRepo) {
+	t.Helper()
+	f := &fakeRepo{bodies: map[string]string{}}
+	srv := httptest.NewTestServer(t, http.HandlerFunc(f.handler))
+	httpClient := srv.Client() // Sets srv.URL.
+	url := srv.URL + "/"
+	api, err := gh.NewClient(gh.WithURLs(&url, &url), gh.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Client{api: api, owner: owner, mu: exsync.NewChanMutex()}, f
+}
+
+func prInput(files string) string {
+	return `{"repo":"app","branch":"fix-typing","title":"fix(matrix): stop typing on failure","body":"Stops typing.","files":` + files + `}`
+}
+
+func TestOpenPullRequest(t *testing.T) {
+	t.Parallel()
+	c, f := newPullTestClient(t)
+
+	got, err := toolByName(t, c, "open_pull_request").Run(t.Context(),
+		json.RawMessage(prInput(`[{"path":"main.go","content":"package main\n"},{"path":"/run.sh","content":"echo hi\n"},{"path":"new/dir/a.go","content":"package dir\n"}]`)))
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if want := `{"number":12,"url":"https://github.com/stoganet/app/pull/12","branch":"stoga-bot/fix-typing"}`; got != want {
+		t.Errorf("Run() = %s, want %s", got, want)
+	}
+	wantWrites := []string{
+		"POST /repos/stoganet/app/git/trees",
+		"POST /repos/stoganet/app/git/commits",
+		"POST /repos/stoganet/app/git/refs",
+		"POST /repos/stoganet/app/pulls",
+	}
+	if w := f.writes(); !slices.Equal(w, wantWrites) {
+		t.Errorf("writes = %q, want %q", w, wantWrites)
+	}
+
+	var tree struct {
+		BaseTree string `json:"base_tree"`
+		Tree     []struct {
+			Path, Mode, Type, Content string
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/git/trees"]), &tree); err != nil {
+		t.Fatal(err)
+	}
+	if tree.BaseTree != "base-tree" || len(tree.Tree) != 3 ||
+		tree.Tree[0].Path != "main.go" || tree.Tree[0].Mode != modeFile || tree.Tree[0].Content != "package main\n" ||
+		tree.Tree[1].Path != "run.sh" || tree.Tree[1].Mode != modeExecutable ||
+		tree.Tree[2].Path != "new/dir/a.go" || tree.Tree[2].Mode != modeFile || tree.Tree[2].Type != "blob" {
+		t.Errorf("tree = %+v, want the three files on base-tree with run.sh still executable", tree)
+	}
+
+	var commit struct {
+		Message string   `json:"message"`
+		Tree    string   `json:"tree"`
+		Parents []string `json:"parents"`
+	}
+	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/git/commits"]), &commit); err != nil {
+		t.Fatal(err)
+	}
+	if commit.Message != "fix(matrix): stop typing on failure" || commit.Tree != "new-tree" || !slices.Equal(commit.Parents, []string{"base-commit"}) {
+		t.Errorf("commit = %+v, want the title on new-tree with parent base-commit", commit)
+	}
+
+	var ref gh.CreateRef
+	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/git/refs"]), &ref); err != nil {
+		t.Fatal(err)
+	}
+	if ref.Ref != "refs/heads/stoga-bot/fix-typing" || ref.SHA != "new-commit" {
+		t.Errorf("ref = %+v, want refs/heads/stoga-bot/fix-typing at new-commit", ref)
+	}
+
+	var pr gh.NewPullRequest
+	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/pulls"]), &pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr.GetHead() != "stoga-bot/fix-typing" || pr.GetBase() != "main" || pr.GetTitle() != "fix(matrix): stop typing on failure" || pr.GetBody() != "Stops typing." {
+		t.Errorf("pull request = %+v, want stoga-bot/fix-typing into main", pr)
+	}
+}
+
+func TestOpenPullRequestRejectsInputBeforeWriting(t *testing.T) {
+	t.Parallel()
+	file := `[{"path":"main.go","content":"x"}]`
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{name: "branch with a slash", input: `{"repo":"app","branch":"x/main","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "invalid branch"},
+		{name: "full ref as branch", input: `{"repo":"app","branch":"refs/heads/main","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "invalid branch"},
+		{name: "parent directory as branch", input: `{"repo":"app","branch":"..","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "invalid branch"},
+		{name: "upper case branch", input: `{"repo":"app","branch":"Fix","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "invalid branch"},
+		{name: "empty branch", input: `{"repo":"app","branch":"","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "invalid branch"},
+		{name: "title not conventional", input: `{"repo":"app","branch":"x","title":"Fix x","body":"b","files":` + file + `}`, wantErr: "invalid title"},
+		{name: "title on two lines", input: `{"repo":"app","branch":"x","title":"fix: x\nmore","body":"b","files":` + file + `}`, wantErr: "invalid title"},
+		{name: "title too long", input: `{"repo":"app","branch":"x","title":"fix: ` + strings.Repeat("x", maxTitleBytes) + `","body":"b","files":` + file + `}`, wantErr: "invalid title"},
+		{name: "empty body", input: `{"repo":"app","branch":"x","title":"fix: x","body":" ","files":` + file + `}`, wantErr: "body is required"},
+		{name: "no files", input: prInput(`[]`), wantErr: "files is required"},
+		{name: "too many files", input: prInput(`[` + strings.TrimSuffix(strings.Repeat(`{"path":"a.go","content":"x"},`, maxChangedFiles+1), ",") + `]`), wantErr: "at most"},
+		{name: "path leaves the repository", input: prInput(`[{"path":"../x","content":"x"}]`), wantErr: "files[0]"},
+		{name: "encoded parent directory", input: prInput(`[{"path":"%2e%2e/x","content":"x"}]`), wantErr: "files[0]"},
+		{name: "empty path", input: prInput(`[{"path":"/","content":"x"}]`), wantErr: "has no path"},
+		{name: "workflow file", input: prInput(`[{"path":".github/workflows/ci.yml","content":"x"}]`), wantErr: "workflows"},
+		{name: "workflow file in other case", input: prInput(`[{"path":".GitHub/Workflows/ci.yml","content":"x"}]`), wantErr: "workflows"},
+		{name: "same path twice", input: prInput(`[{"path":"a.go","content":"x"},{"path":"/a.go","content":"y"}]`), wantErr: "given twice"},
+		{name: "NUL byte", input: prInput(`[{"path":"a.bin","content":"a\u0000b"}]`), wantErr: "only text"},
+		{name: "too large", input: prInput(`[{"path":"a.txt","content":"` + strings.Repeat("x", maxChangeBytes+1) + `"}]`), wantErr: "larger than"},
+		{name: "missing content", input: prInput(`[{"path":"main.go"}]`), wantErr: "has no content"},
+		{name: "empty content", input: prInput(`[{"path":"main.go","content":""}]`), wantErr: "has no content"},
+		{name: "null content", input: prInput(`[{"path":"main.go","content":null}]`), wantErr: "has no content"},
+		{name: "unknown field in a file", input: prInput(`[{"path":"a.go","content":"x","mode":"120000"}]`), wantErr: "invalid input"},
+		{name: "unknown base field", input: `{"repo":"app","branch":"x","title":"fix: x","body":"b","base":"other","files":` + file + `}`, wantErr: "invalid input"},
+		{name: "private repo", input: `{"repo":"secret","branch":"x","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "repository not found"},
+		{name: "empty repo", input: `{"repo":"empty","branch":"x","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "no commits"},
+		{name: "symlink", input: prInput(`[{"path":"link","content":"x"}]`), wantErr: "not a regular file"},
+		{name: "submodule", input: prInput(`[{"path":"vendor/lib","content":"x"}]`), wantErr: "not a regular file"},
+		{name: "directory", input: prInput(`[{"path":"docs","content":"x"}]`), wantErr: "not a regular file"},
+		{name: "inside a file", input: prInput(`[{"path":"main.go/x.go","content":"x"}]`), wantErr: "not a directory"},
+		{name: "tree too large to check", input: `{"repo":"huge","branch":"x","title":"fix: x","body":"b","files":` + file + `}`, wantErr: "too large"},
+		{name: "inside a submodule", input: prInput(`[{"path":"vendor/lib/x.go","content":"x"}]`), wantErr: "not a directory"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, f := newPullTestClient(t)
+
+			_, err := toolByName(t, c, "open_pull_request").Run(t.Context(), json.RawMessage(tt.input))
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Run() error = %v, want %q", err, tt.wantErr)
+			}
+			if w := f.writes(); len(w) != 0 {
+				t.Errorf("writes = %q, want none", w)
+			}
+		})
+	}
+}
+
+func TestOpenPullRequestNeverMovesExistingBranch(t *testing.T) {
+	t.Parallel()
+	c, f := newPullTestClient(t)
+	f.refExists = true
+
+	_, err := toolByName(t, c, "open_pull_request").Run(t.Context(), json.RawMessage(prInput(`[{"path":"main.go","content":"x"}]`)))
+
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("Run() error = %v, want the branch to exist", err)
+	}
+	for _, w := range f.writes() {
+		if strings.HasPrefix(w, "PATCH ") || strings.Contains(w, "/pulls") {
+			t.Errorf("writes include %q, want no ref update and no pull request", w)
+		}
+	}
+}
+
+func TestOpenPullRequestReportsCreatedBranch(t *testing.T) {
+	t.Parallel()
+	c, f := newPullTestClient(t)
+	f.prFails = true
+
+	_, err := toolByName(t, c, "open_pull_request").Run(t.Context(), json.RawMessage(prInput(`[{"path":"main.go","content":"x"}]`)))
+
+	if err == nil || !strings.Contains(err.Error(), "branch was created") || !strings.Contains(err.Error(), "GitHub answered 422") {
+		t.Errorf("Run() error = %v, want the created branch and GitHub's 422", err)
+	}
+}
+
+func TestOpenPullRequestErrorsDoNotQuoteInput(t *testing.T) {
+	t.Parallel()
+	const marker = "USER-TEXT"
+	tests := []struct {
+		name  string
+		input string
+	}{
+		{name: "path leaves the repository", input: prInput(`[{"path":"../` + marker + `","content":"x"}]`)},
+		{name: "workflow file", input: prInput(`[{"path":".github/workflows/` + marker + `","content":"x"}]`)},
+		{name: "inside a symlink", input: prInput(`[{"path":"link/` + marker + `","content":"x"}]`)},
+		{name: "bad branch", input: `{"repo":"app","branch":"` + marker + `","title":"fix: x","body":"b","files":[{"path":"a","content":"x"}]}`},
+		{name: "bad title", input: `{"repo":"app","branch":"x","title":"` + marker + `","body":"b","files":[{"path":"a","content":"x"}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := newPullTestClient(t)
+
+			_, err := toolByName(t, c, "open_pull_request").Run(t.Context(), json.RawMessage(tt.input))
+
+			if err == nil || strings.Contains(err.Error(), marker) {
+				t.Errorf("Run() error = %v, want an error that does not quote the input", err)
+			}
+		})
+	}
+}
