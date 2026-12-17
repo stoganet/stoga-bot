@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	maxPullRequests = 30
-	maxPageItems    = 100
-	maxPatchBytes   = 8 << 10
-	maxTextBytes    = 4 << 10
+	maxPullRequests  = 30
+	maxPageItems     = 100
+	maxPatchBytes    = 8 << 10
+	maxTextBytes     = 4 << 10
+	maxAllTextBytes  = 16 << 10
+	maxAllPatchBytes = 24 << 10
 )
 
 var (
@@ -169,6 +171,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 		Checks:    []checkRun{}, Reviews: []pullReview{}, Comments: []pullComment{}, Files: []changedFile{},
 	}
 	page := &gh.ListOptions{PerPage: maxPageItems}
+	textLeft, patchLeft := maxAllTextBytes-len(out.Body), maxAllPatchBytes
 
 	runs, resp, err := api.Checks.ListCheckRunsForRef(ctx, c.owner, repo.name, p.GetHead().GetSHA(), &gh.ListCheckRunsOptions{ListOptions: *page})
 	if err != nil {
@@ -197,6 +200,10 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 		if rv.Body == "" && rv.State == "COMMENTED" {
 			continue
 		}
+		if !spend(&textLeft, len(rv.Body)) {
+			out.Truncated = true
+			continue
+		}
 		out.Reviews = append(out.Reviews, rv)
 	}
 
@@ -213,6 +220,10 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 			continue
 		}
 		pc := pullComment{Author: cm.GetUser().GetLogin(), Path: cm.GetPath(), Line: cm.GetLine(), Body: cutText(cm.GetBody(), maxTextBytes)}
+		if !spend(&textLeft, len(pc.Body)) {
+			out.Truncated = true
+			continue
+		}
 		out.Comments = append(out.Comments, pc)
 	}
 
@@ -229,6 +240,10 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 			continue
 		}
 		pc := pullComment{Author: cm.GetUser().GetLogin(), Body: cutText(cm.GetBody(), maxTextBytes)}
+		if !spend(&textLeft, len(pc.Body)) {
+			out.Truncated = true
+			continue
+		}
 		out.Comments = append(out.Comments, pc)
 	}
 
@@ -240,6 +255,11 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 	out.Truncated = out.Truncated || resp.NextPage != 0
 	for _, f := range files {
 		cf := changedFile{Path: f.GetFilename(), Status: f.GetStatus(), Additions: f.GetAdditions(), Deletions: f.GetDeletions(), Patch: cut(f.GetPatch(), maxPatchBytes)}
+		// The file is still listed without its patch, and read_file can show it.
+		if !spend(&patchLeft, len(cf.Patch)) {
+			cf.Patch = ""
+			out.Truncated = true
+		}
 		out.Files = append(out.Files, cf)
 	}
 	return encodeOutput(out)
@@ -251,6 +271,15 @@ func trusted(u *gh.User, association string) bool {
 		return slices.Contains(trustedBots, u.GetLogin())
 	}
 	return slices.Contains(trustedAssociations, association)
+}
+
+// spend takes n bytes from *left and reports whether they fit.
+func spend(left *int, n int) bool {
+	if n > *left {
+		return false
+	}
+	*left -= n
+	return true
 }
 
 // cutText drops HTML comments, which bots fill with hidden state, and cuts the text at n bytes.

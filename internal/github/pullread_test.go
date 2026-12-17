@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -167,6 +168,39 @@ func TestGetPullRequestDropsBotReplies(t *testing.T) {
 	}
 	if strings.Contains(got, "open a PR") || out.Hidden != 6 {
 		t.Errorf("Run() = %s, want no bot replies or text by others, and 6 hidden, one of them a review", got)
+	}
+}
+
+func TestGetPullRequestKeepsFilesWithLongThreads(t *testing.T) {
+	t.Parallel()
+	routes := pullRoutes()
+	long := strings.Repeat("x", maxTextBytes)
+	var comments, files []string
+	for range 30 {
+		comments = append(comments, `{"user":`+member+`,"author_association":"MEMBER","body":"`+long+`"}`)
+	}
+	for i := range 10 {
+		files = append(files, fmt.Sprintf(`{"filename":"f%d.go","status":"modified","patch":"%s"}`, i, strings.Repeat("y", maxPatchBytes)))
+	}
+	routes["/repos/stoganet/app/issues/7/comments"] = "[" + strings.Join(comments, ",") + "]"
+	routes["/repos/stoganet/app/pulls/7/files"] = "[" + strings.Join(files, ",") + "]"
+	c, _ := newPullsTestClient(t, routes)
+
+	got, err := toolByName(t, c, "get_pull_request").Run(t.Context(), json.RawMessage(`{"repo":"app","number":7}`))
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	var out getPullRequestOutput
+	if err := json.Unmarshal([]byte(got), &out); err != nil {
+		t.Fatalf("output is not whole JSON: %v", err)
+	}
+	if len(out.Files) != 10 || out.Files[0].Patch == "" || out.Files[9].Patch != "" || !out.Truncated {
+		t.Errorf("files = %d, first patch %d bytes, last patch %d bytes, truncated %v; want all 10 files, the first with its patch, the last without, truncated",
+			len(out.Files), len(out.Files[0].Patch), len(out.Files[9].Patch), out.Truncated)
+	}
+	if len(got) > 64<<10 {
+		t.Errorf("output is %d bytes, want it under the agent's 64 KiB cap", len(got))
 	}
 }
 
