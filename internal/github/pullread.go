@@ -239,7 +239,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 	}
 	out.Truncated = out.Truncated || resp.NextPage != 0
 	for _, f := range files {
-		cf := changedFile{Path: f.GetFilename(), Status: f.GetStatus(), Additions: f.GetAdditions(), Deletions: f.GetDeletions(), Patch: cutText(f.GetPatch(), maxPatchBytes)}
+		cf := changedFile{Path: f.GetFilename(), Status: f.GetStatus(), Additions: f.GetAdditions(), Deletions: f.GetDeletions(), Patch: cut(f.GetPatch(), maxPatchBytes)}
 		out.Files = append(out.Files, cf)
 	}
 	return encodeOutput(out)
@@ -255,7 +255,11 @@ func trusted(u *gh.User, association string) bool {
 
 // cutText drops HTML comments, which bots fill with hidden state, and cuts the text at n bytes.
 func cutText(s string, n int) string {
-	s = strings.TrimSpace(htmlComment.ReplaceAllString(s, ""))
+	return cut(strings.TrimSpace(htmlComment.ReplaceAllString(s, "")), n)
+}
+
+// cut cuts s at n bytes without splitting a character.
+func cut(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}

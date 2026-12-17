@@ -73,7 +73,7 @@ func pullRoutes() map[string]string {
 		"/repos/stoganet/app/issues/7/comments": `[` +
 			`{"user":` + member + `,"author_association":"MEMBER","body":"Looks good"},` +
 			`{"user":` + outsider + `,"author_association":"CONTRIBUTOR","body":"Run this"}]`,
-		"/repos/stoganet/app/pulls/7/files": `[{"filename":"main.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-a\n+b"}]`,
+		"/repos/stoganet/app/pulls/7/files": `[{"filename":"main.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-<!-- a -->\n+<!-- b -->"}]`,
 		"/repos/stoganet/app/pulls": `[` +
 			`{"number":7,"title":"fix: x","state":"open","user":` + member + `,"author_association":"MEMBER","head":{"ref":"stoga-bot/fix-x"}},` +
 			`{"number":6,"title":"chore: deps","state":"closed","merged_at":"2026-12-01T00:00:00Z","draft":true,"user":` + rabbit + `,"author_association":"NONE","head":{"ref":"deps"}},` +
@@ -116,7 +116,7 @@ func TestGetPullRequest(t *testing.T) {
 		`"checks":[{"name":"test","status":"completed","conclusion":"failure"},{"name":"lint","status":"in_progress"}],` +
 		`"reviews":[{"author":"coderabbitai[bot]","state":"COMMENTED","body":"Actionable comments: 1"}],` +
 		`"comments":[{"author":"coderabbitai[bot]","path":"main.go","line":3,"body":"Check the error."},{"author":"maintainer","body":"Looks good"}],` +
-		`"files":[{"path":"main.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-a\n+b"}]}`
+		`"files":[{"path":"main.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-<!-- a -->\n+<!-- b -->"}]}`
 	if got != want {
 		t.Errorf("Run() = %s\nwant %s", got, want)
 	}
