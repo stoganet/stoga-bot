@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 )
 
 const (
@@ -105,9 +105,9 @@ func (c *Client) openPullRequest(ctx context.Context, input json.RawMessage) (st
 		return "", apiError("create tree", err)
 	}
 	commit, _, err := repo.api.Git.CreateCommit(ctx, c.owner, repo.name, gh.Commit{
-		Message: gh.Ptr(in.Title),
+		Message: new(in.Title),
 		Tree:    &gh.Tree{SHA: tree.SHA},
-		Parents: []*gh.Commit{{SHA: gh.Ptr(baseCommit)}},
+		Parents: []*gh.Commit{{SHA: new(baseCommit)}},
 	}, nil)
 	if err != nil {
 		c.forgetInstallation(ctx, repo.api, err)
@@ -125,11 +125,11 @@ func (c *Client) openPullRequest(ctx context.Context, input json.RawMessage) (st
 		return "", apiError("create branch", err)
 	}
 
-	pr, _, err := repo.api.PullRequests.Create(ctx, c.owner, repo.name, &gh.NewPullRequest{
-		Title: gh.Ptr(in.Title),
-		Head:  gh.Ptr(branch),
-		Base:  gh.Ptr(repo.branch),
-		Body:  gh.Ptr(in.Body),
+	pr, _, err := repo.api.PullRequests.Create(ctx, c.owner, repo.name, gh.CreatePullRequest{
+		Title: new(in.Title),
+		Head:  branch,
+		Base:  repo.branch,
+		Body:  new(in.Body),
 	})
 	if err != nil {
 		c.forgetInstallation(ctx, repo.api, err)
@@ -188,9 +188,9 @@ func (c *Client) updatePullRequest(ctx context.Context, input json.RawMessage) (
 		return "", apiError("create tree", err)
 	}
 	commit, _, err := repo.api.Git.CreateCommit(ctx, c.owner, repo.name, gh.Commit{
-		Message: gh.Ptr(in.Message),
+		Message: new(in.Message),
 		Tree:    &gh.Tree{SHA: tree.SHA},
-		Parents: []*gh.Commit{{SHA: gh.Ptr(headSHA)}},
+		Parents: []*gh.Commit{{SHA: new(headSHA)}},
 	}, nil)
 	if err != nil {
 		c.forgetInstallation(ctx, repo.api, err)
@@ -199,7 +199,7 @@ func (c *Client) updatePullRequest(ctx context.Context, input json.RawMessage) (
 
 	// Without force, GitHub moves the branch only if the new commit follows its current one, so nothing on it is
 	// ever lost, and a push made meanwhile makes this fail instead of being overwritten.
-	_, _, err = repo.api.Git.UpdateRef(ctx, c.owner, repo.name, "refs/heads/"+branch, gh.UpdateRef{SHA: commit.GetSHA(), Force: gh.Ptr(false)})
+	_, _, err = repo.api.Git.UpdateRef(ctx, c.owner, repo.name, "refs/heads/"+branch, gh.UpdateRef{SHA: commit.GetSHA(), Force: new(false)})
 	if errResp, ok := errors.AsType[*gh.ErrorResponse](err); ok && errResp.Response != nil && errResp.Response.StatusCode == http.StatusUnprocessableEntity {
 		return "", errors.New("the branch changed while the commit was made; read the pull request again and retry")
 	}
@@ -309,7 +309,7 @@ func (c *Client) treeEntries(ctx context.Context, repo repoRef, baseTree string,
 				return nil, fmt.Errorf("files[%d]: a parent of the path is not a directory", i)
 			}
 		}
-		entries = append(entries, &gh.TreeEntry{Path: gh.Ptr(f.Path), Mode: gh.Ptr(mode), Type: gh.Ptr("blob"), Content: gh.Ptr(f.Content)})
+		entries = append(entries, &gh.TreeEntry{Path: new(f.Path), Mode: new(mode), Type: new("blob"), Content: new(f.Content)})
 	}
 	return entries, nil
 }

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 	"go.mau.fi/util/exsync"
 
 	"github.com/stoganet/stoga-bot/internal/agent"

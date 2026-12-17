@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 	"go.mau.fi/util/exsync"
 )
 
@@ -183,11 +183,11 @@ func TestOpenPullRequest(t *testing.T) {
 		t.Errorf("ref = %+v, want refs/heads/stoga-bot/fix-typing at new-commit", ref)
 	}
 
-	var pr gh.NewPullRequest
+	var pr gh.CreatePullRequest
 	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/pulls"]), &pr); err != nil {
 		t.Fatal(err)
 	}
-	if pr.GetHead() != "stoga-bot/fix-typing" || pr.GetBase() != "main" || pr.GetTitle() != "fix(matrix): stop typing on failure" || pr.GetBody() != "Stops typing." {
+	if pr.Head != "stoga-bot/fix-typing" || pr.Base != "main" || pr.GetTitle() != "fix(matrix): stop typing on failure" || pr.GetBody() != "Stops typing." {
 		t.Errorf("pull request = %+v, want stoga-bot/fix-typing into main", pr)
 	}
 }

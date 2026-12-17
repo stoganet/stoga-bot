@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 )
 
 const (

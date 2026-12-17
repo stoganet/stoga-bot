@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
 )
