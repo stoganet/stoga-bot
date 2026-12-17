@@ -163,6 +163,9 @@ func checkPullRequest(in *openPullRequestInput) error {
 		seen[p] = true
 		in.Files[i].Path = p
 		content := in.Files[i].Content
+		if content == "" {
+			return fmt.Errorf("files[%d] has no content; empty files cannot be written", i)
+		}
 		if !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
 			return fmt.Errorf("files[%d]: only text files can be written", i)
 		}
