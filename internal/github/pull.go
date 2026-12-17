@@ -48,7 +48,21 @@ type openPullRequestOutput struct {
 	Branch string `json:"branch"`
 }
 
-func (in *openPullRequestInput) repo() string { return in.Repo }
+type updatePullRequestInput struct {
+	Repo    string       `json:"repo"`
+	Number  int          `json:"number"`
+	Message string       `json:"message"`
+	Files   []fileChange `json:"files"`
+}
+
+type updatePullRequestOutput struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	Commit string `json:"commit"`
+}
+
+func (in *openPullRequestInput) repo() string   { return in.Repo }
+func (in *updatePullRequestInput) repo() string { return in.Repo }
 
 func (c *Client) openPullRequest(ctx context.Context, input json.RawMessage) (string, error) {
 	var in openPullRequestInput
@@ -124,13 +138,85 @@ func (c *Client) openPullRequest(ctx context.Context, input json.RawMessage) (st
 	return encodeOutput(openPullRequestOutput{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Branch: branch})
 }
 
+func (c *Client) updatePullRequest(ctx context.Context, input json.RawMessage) (string, error) {
+	var in updatePullRequestInput
+	if err := decode(input, &in); err != nil {
+		return "", err
+	}
+	if in.Number <= 0 {
+		return "", errors.New("number must be a pull request number")
+	}
+	if err := checkCommitMessage("message", in.Message); err != nil {
+		return "", err
+	}
+	if err := checkFiles(in.Files); err != nil {
+		return "", err
+	}
+	repo, err := c.publicRepo(ctx, in.Repo)
+	if err != nil {
+		return "", err
+	}
+	pr, _, err := repo.api.PullRequests.Get(ctx, c.owner, repo.name, in.Number)
+	if err != nil {
+		c.forgetInstallation(ctx, repo.api, err)
+		return "", apiError("get pull request", err)
+	}
+	// Only the bot's own branches in this repository are written. A fork's branch is not this repository's,
+	// even under the same name.
+	branch := pr.GetHead().GetRef()
+	if !strings.EqualFold(pr.GetHead().GetRepo().GetFullName(), c.owner+"/"+repo.name) || !strings.HasPrefix(branch, branchPrefix) {
+		return "", fmt.Errorf("pull request #%d is not from a %s branch, so it cannot be changed", in.Number, branchPrefix)
+	}
+	if pr.GetState() != "open" {
+		return "", fmt.Errorf("pull request #%d is not open", in.Number)
+	}
+	headSHA := pr.GetHead().GetSHA()
+	head, _, err := repo.api.Git.GetCommit(ctx, c.owner, repo.name, headSHA)
+	if err != nil {
+		c.forgetInstallation(ctx, repo.api, err)
+		return "", apiError("get the branch's commit", err)
+	}
+	baseTree := head.GetTree().GetSHA()
+
+	entries, err := c.treeEntries(ctx, repo, baseTree, in.Files)
+	if err != nil {
+		return "", err
+	}
+	tree, _, err := repo.api.Git.CreateTree(ctx, c.owner, repo.name, baseTree, entries)
+	if err != nil {
+		c.forgetInstallation(ctx, repo.api, err)
+		return "", apiError("create tree", err)
+	}
+	commit, _, err := repo.api.Git.CreateCommit(ctx, c.owner, repo.name, gh.Commit{
+		Message: gh.Ptr(in.Message),
+		Tree:    &gh.Tree{SHA: tree.SHA},
+		Parents: []*gh.Commit{{SHA: gh.Ptr(headSHA)}},
+	}, nil)
+	if err != nil {
+		c.forgetInstallation(ctx, repo.api, err)
+		return "", apiError("create commit", err)
+	}
+
+	// Without force, GitHub moves the branch only if the new commit follows its current one, so nothing on it is
+	// ever lost, and a push made meanwhile makes this fail instead of being overwritten.
+	_, _, err = repo.api.Git.UpdateRef(ctx, c.owner, repo.name, "refs/heads/"+branch, gh.UpdateRef{SHA: commit.GetSHA(), Force: gh.Ptr(false)})
+	if errResp, ok := errors.AsType[*gh.ErrorResponse](err); ok && errResp.Response != nil && errResp.Response.StatusCode == http.StatusUnprocessableEntity {
+		return "", errors.New("the branch changed while the commit was made; read the pull request again and retry")
+	}
+	if err != nil {
+		c.forgetInstallation(ctx, repo.api, err)
+		return "", apiError("update the branch", err)
+	}
+	return encodeOutput(updatePullRequestOutput{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Commit: commit.GetSHA()})
+}
+
 // checkPullRequest validates everything that needs no GitHub call, so a bad request writes nothing.
 func checkPullRequest(in *openPullRequestInput) error {
 	if !branchName.MatchString(in.Branch) {
 		return errors.New("invalid branch: use 1-50 lowercase letters, digits and hyphens, starting with a letter or digit")
 	}
-	if len(in.Title) > maxTitleBytes || strings.ContainsAny(in.Title, "\r\n") || !conventionalType.MatchString(in.Title) {
-		return fmt.Errorf("invalid title: want one conventional commit line under %d bytes, for example fix(matrix): stop typing on failure", maxTitleBytes)
+	if err := checkCommitMessage("title", in.Title); err != nil {
+		return err
 	}
 	if strings.TrimSpace(in.Body) == "" {
 		return errors.New("body is required: say what changes and why")
@@ -138,16 +224,28 @@ func checkPullRequest(in *openPullRequestInput) error {
 	if len(in.Body) > maxBodyBytes {
 		return fmt.Errorf("body is longer than %d bytes", maxBodyBytes)
 	}
-	if len(in.Files) == 0 {
+	return checkFiles(in.Files)
+}
+
+func checkCommitMessage(field, msg string) error {
+	if len(msg) > maxTitleBytes || strings.ContainsAny(msg, "\r\n") || !conventionalType.MatchString(msg) {
+		return fmt.Errorf("invalid %s: want one conventional commit line under %d bytes, for example fix(matrix): stop typing on failure", field, maxTitleBytes)
+	}
+	return nil
+}
+
+// checkFiles cleans each path in place and refuses changes no write tool may make.
+func checkFiles(files []fileChange) error {
+	if len(files) == 0 {
 		return errors.New("files is required")
 	}
-	if len(in.Files) > maxChangedFiles {
-		return fmt.Errorf("at most %d files per pull request", maxChangedFiles)
+	if len(files) > maxChangedFiles {
+		return fmt.Errorf("at most %d files per commit", maxChangedFiles)
 	}
-	seen := make(map[string]bool, len(in.Files))
+	seen := make(map[string]bool, len(files))
 	size := 0
-	for i := range in.Files {
-		p, err := cleanPath(in.Files[i].Path)
+	for i := range files {
+		p, err := cleanPath(files[i].Path)
 		if err != nil {
 			return fmt.Errorf("files[%d]: %w", i, err)
 		}
@@ -161,8 +259,8 @@ func checkPullRequest(in *openPullRequestInput) error {
 			return fmt.Errorf("files[%d]: the path is given twice", i)
 		}
 		seen[p] = true
-		in.Files[i].Path = p
-		content := in.Files[i].Content
+		files[i].Path = p
+		content := files[i].Content
 		if content == "" {
 			return fmt.Errorf("files[%d] has no content; empty files cannot be written", i)
 		}

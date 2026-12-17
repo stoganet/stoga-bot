@@ -2,6 +2,7 @@ package github
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +17,12 @@ import (
 
 // fakeRepo acts as GitHub for the repository stoganet/app, whose default branch main is at commit base-commit.
 type fakeRepo struct {
-	mu        sync.Mutex
-	requests  []string
-	bodies    map[string]string
-	refExists bool
-	prFails   bool
+	mu          sync.Mutex
+	requests    []string
+	bodies      map[string]string
+	refExists   bool
+	prFails     bool
+	branchMoved bool
 }
 
 func (f *fakeRepo) handler(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +31,7 @@ func (f *fakeRepo) handler(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.Path
 	f.requests = append(f.requests, key)
 	f.bodies[key] = string(b)
-	refExists, prFails := f.refExists, f.prFails
+	refExists, prFails, branchMoved := f.refExists, f.prFails, f.branchMoved
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -43,6 +45,22 @@ func (f *fakeRepo) handler(w http.ResponseWriter, r *http.Request) {
 		body = `{"name":"empty","owner":{"login":"stoganet"},"default_branch":"main","size":0}`
 	case "GET /repos/stoganet/app/branches/main":
 		body = `{"commit":{"sha":"base-commit","commit":{"tree":{"sha":"base-tree"}}}}`
+	case "GET /repos/stoganet/app/pulls/12":
+		body = `{"number":12,"state":"open","html_url":"https://github.com/stoganet/app/pull/12",` +
+			`"head":{"ref":"stoga-bot/fix-x","sha":"head-commit","repo":{"full_name":"stoganet/app"}}}`
+	case "GET /repos/stoganet/app/pulls/13":
+		body = `{"number":13,"state":"open","head":{"ref":"stoga-bot/fix-x","sha":"fork-commit","repo":{"full_name":"someone/app"}}}`
+	case "GET /repos/stoganet/app/pulls/14":
+		body = `{"number":14,"state":"open","head":{"ref":"feat/x","sha":"other-commit","repo":{"full_name":"stoganet/app"}}}`
+	case "GET /repos/stoganet/app/pulls/15":
+		body = `{"number":15,"state":"closed","head":{"ref":"stoga-bot/old","sha":"old-commit","repo":{"full_name":"stoganet/app"}}}`
+	case "GET /repos/stoganet/app/git/commits/head-commit":
+		body = `{"sha":"head-commit","tree":{"sha":"base-tree"}}`
+	case "PATCH /repos/stoganet/app/git/refs/heads/stoga-bot/fix-x":
+		body = `{"ref":"refs/heads/stoga-bot/fix-x"}`
+		if branchMoved {
+			status, body = http.StatusUnprocessableEntity, `{"message":"Update is not a fast forward"}`
+		}
 	case "GET /repos/stoganet/app/git/trees/base-tree":
 		body = `{"tree":[` +
 			`{"path":"main.go","mode":"100644","type":"blob"},` +
@@ -285,5 +303,121 @@ func TestOpenPullRequestErrorsDoNotQuoteInput(t *testing.T) {
 				t.Errorf("Run() error = %v, want an error that does not quote the input", err)
 			}
 		})
+	}
+}
+
+func updateInput(number int, files string) string {
+	return fmt.Sprintf(`{"repo":"app","number":%d,"message":"fix(matrix): check the error","files":%s}`, number, files)
+}
+
+func TestUpdatePullRequest(t *testing.T) {
+	t.Parallel()
+	c, f := newPullTestClient(t)
+
+	got, err := toolByName(t, c, "update_pull_request").Run(t.Context(), json.RawMessage(updateInput(12, `[{"path":"run.sh","content":"echo fixed\n"}]`)))
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if want := `{"number":12,"url":"https://github.com/stoganet/app/pull/12","commit":"new-commit"}`; got != want {
+		t.Errorf("Run() = %s, want %s", got, want)
+	}
+	if want := []string{"POST /repos/stoganet/app/git/trees", "POST /repos/stoganet/app/git/commits", "PATCH /repos/stoganet/app/git/refs/heads/stoga-bot/fix-x"}; !slices.Equal(f.writes(), want) {
+		t.Errorf("writes = %q, want %q", f.writes(), want)
+	}
+	var tree struct {
+		BaseTree string           `json:"base_tree"`
+		Tree     []map[string]any `json:"tree"`
+	}
+	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/git/trees"]), &tree); err != nil {
+		t.Fatal(err)
+	}
+	if tree.BaseTree != "base-tree" || len(tree.Tree) != 1 || tree.Tree[0]["mode"] != "100755" {
+		t.Errorf("tree = %+v, want run.sh on the branch's tree, still executable", tree)
+	}
+	var commit struct {
+		Message string   `json:"message"`
+		Parents []string `json:"parents"`
+	}
+	if err := json.Unmarshal([]byte(f.bodies["POST /repos/stoganet/app/git/commits"]), &commit); err != nil {
+		t.Fatal(err)
+	}
+	if commit.Message != "fix(matrix): check the error" || !slices.Equal(commit.Parents, []string{"head-commit"}) {
+		t.Errorf("commit = %+v, want the message on top of the branch's head", commit)
+	}
+	// The body ends with the encoder's newline.
+	if got, want := strings.TrimSpace(f.bodies["PATCH /repos/stoganet/app/git/refs/heads/stoga-bot/fix-x"]), `{"sha":"new-commit","force":false}`; got != want {
+		t.Errorf("ref update = %s, want %s", got, want)
+	}
+}
+
+func TestUpdatePullRequestOnlyChangesOwnOpenBranches(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		number  int
+		wantErr string
+	}{
+		{name: "branch of a fork with the same name", number: 13, wantErr: "is not from a stoga-bot/ branch"},
+		{name: "branch without the prefix", number: 14, wantErr: "is not from a stoga-bot/ branch"},
+		{name: "closed pull request", number: 15, wantErr: "is not open"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, f := newPullTestClient(t)
+
+			_, err := toolByName(t, c, "update_pull_request").Run(t.Context(), json.RawMessage(updateInput(tt.number, `[{"path":"main.go","content":"x"}]`)))
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Run() error = %v, want %q", err, tt.wantErr)
+			}
+			if w := f.writes(); len(w) != 0 {
+				t.Errorf("writes = %q, want none", w)
+			}
+		})
+	}
+}
+
+func TestUpdatePullRequestRejectsInputBeforeCallingGitHub(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{name: "no number", input: `{"repo":"app","number":0,"message":"fix: x","files":[{"path":"a.go","content":"x"}]}`, wantErr: "number"},
+		{name: "message is not conventional", input: `{"repo":"app","number":12,"message":"fixed it","files":[{"path":"a.go","content":"x"}]}`, wantErr: "invalid message"},
+		{name: "workflow file", input: updateInput(12, `[{"path":".github/workflows/ci.yml","content":"x"}]`), wantErr: ".github/workflows"},
+		{name: "empty content", input: updateInput(12, `[{"path":"a.go","content":""}]`), wantErr: "has no content"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, f := newPullTestClient(t)
+
+			_, err := toolByName(t, c, "update_pull_request").Run(t.Context(), json.RawMessage(tt.input))
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Run() error = %v, want %q", err, tt.wantErr)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.requests) != 0 {
+				t.Errorf("requests = %q, want none", f.requests)
+			}
+		})
+	}
+}
+
+func TestUpdatePullRequestNeverOverwritesNewerCommits(t *testing.T) {
+	t.Parallel()
+	c, f := newPullTestClient(t)
+	f.branchMoved = true
+
+	_, err := toolByName(t, c, "update_pull_request").Run(t.Context(), json.RawMessage(updateInput(12, `[{"path":"main.go","content":"x"}]`)))
+
+	if err == nil || !strings.Contains(err.Error(), "the branch changed") {
+		t.Errorf("Run() error = %v, want the branch-changed error", err)
 	}
 }
