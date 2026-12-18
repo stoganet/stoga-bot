@@ -23,7 +23,6 @@ const (
 
 var (
 	trustedAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR"}
-	trustedBots         = []string{"coderabbitai[bot]", botLogin}
 	htmlComment         = regexp.MustCompile(`(?s)<!--.*?-->`)
 )
 
@@ -126,7 +125,7 @@ func (c *Client) listPullRequests(ctx context.Context, input json.RawMessage) (s
 	}
 	out := listPullRequestsOutput{PullRequests: []pullSummary{}, Truncated: resp != nil && resp.NextPage != 0}
 	for _, p := range pulls {
-		if !trusted(p.GetUser(), p.GetAuthorAssociation()) {
+		if !c.trusted(p.GetUser(), p.GetAuthorAssociation()) {
 			out.Hidden++
 			continue
 		}
@@ -161,7 +160,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 		c.forgetInstallation(ctx, api, err)
 		return "", apiError("get pull request", err)
 	}
-	if !trusted(p.GetUser(), p.GetAuthorAssociation()) {
+	if !c.trusted(p.GetUser(), p.GetAuthorAssociation()) {
 		return "", fmt.Errorf("pull request #%d was opened by someone outside Stoganet, so it is not shown", in.Number)
 	}
 	out := getPullRequestOutput{
@@ -191,7 +190,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 	}
 	out.Truncated = out.Truncated || resp.NextPage != 0
 	for _, r := range reviews {
-		if !trusted(r.GetUser(), r.GetAuthorAssociation()) {
+		if !c.trusted(r.GetUser(), r.GetAuthorAssociation()) {
 			out.Hidden++
 			continue
 		}
@@ -215,7 +214,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 	out.Truncated = out.Truncated || resp.NextPage != 0
 	for _, cm := range inline {
 		// A bot such as CodeRabbit answers whoever mentions it, so only its findings are kept, not its replies.
-		if !trusted(cm.GetUser(), cm.GetAuthorAssociation()) || (isBot(cm.GetUser()) && cm.InReplyTo != nil) {
+		if !c.trusted(cm.GetUser(), cm.GetAuthorAssociation()) || (isBot(cm.GetUser()) && cm.InReplyTo != nil) {
 			out.Hidden++
 			continue
 		}
@@ -235,7 +234,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 	out.Truncated = out.Truncated || resp.NextPage != 0
 	for _, cm := range general {
 		// A bot's comment in the conversation may answer anyone who mentioned it.
-		if !trusted(cm.GetUser(), cm.GetAuthorAssociation()) || isBot(cm.GetUser()) {
+		if !c.trusted(cm.GetUser(), cm.GetAuthorAssociation()) || isBot(cm.GetUser()) {
 			out.Hidden++
 			continue
 		}
@@ -266,9 +265,11 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 }
 
 // trusted reports whether text by u, with the given relationship to the repository, may reach the model.
-func trusted(u *gh.User, association string) bool {
+// Of the bots, only CodeRabbit and the App itself are trusted.
+func (c *Client) trusted(u *gh.User, association string) bool {
 	if isBot(u) {
-		return slices.Contains(trustedBots, u.GetLogin())
+		login := u.GetLogin()
+		return login == "coderabbitai[bot]" || (login != "" && login == c.botLogin())
 	}
 	return slices.Contains(trustedAssociations, association)
 }
