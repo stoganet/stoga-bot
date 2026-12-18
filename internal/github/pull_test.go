@@ -125,7 +125,9 @@ func newPullTestClient(t *testing.T) (*Client, *fakeRepo) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Client{api: api, owner: owner, mu: exsync.NewChanMutex()}, f
+	c := &Client{api: api, owner: owner, mu: exsync.NewChanMutex()}
+	c.login.Store(new("stoga-bot[bot]"))
+	return c, f
 }
 
 func prInput(files string) string {
