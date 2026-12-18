@@ -62,6 +62,9 @@ func (f *fakeRepo) handler(w http.ResponseWriter, r *http.Request) {
 	case "GET /repos/stoganet/app/pulls/17":
 		body = `{"number":17,"state":"open","user":{"login":"stoga-bot[bot]","type":"User"},` +
 			`"head":{"ref":"stoga-bot/fix-x","sha":"head-commit","repo":{"full_name":"stoganet/app"}}}`
+	case "GET /repos/stoganet/app/pulls/18":
+		body = `{"number":18,"state":"open","html_url":"https://github.com/stoganet/app/pull/18","user":{"login":"Stoga-Bot[bot]","type":"Bot"},` +
+			`"head":{"ref":"stoga-bot/fix-x","sha":"head-commit","repo":{"full_name":"stoganet/app"}}}`
 	case "GET /repos/stoganet/app/git/commits/head-commit":
 		body = `{"sha":"head-commit","tree":{"sha":"base-tree"}}`
 	case "PATCH /repos/stoganet/app/git/refs/heads/stoga-bot/fix-x":
@@ -431,5 +434,17 @@ func TestUpdatePullRequestNeverOverwritesNewerCommits(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "the branch changed") {
 		t.Errorf("Run() error = %v, want the branch-changed error", err)
+	}
+}
+
+func TestUpdatePullRequestMatchesBotLoginInAnyCase(t *testing.T) {
+	t.Parallel()
+	c, f := newPullTestClient(t)
+
+	if _, err := toolByName(t, c, "update_pull_request").Run(t.Context(), json.RawMessage(updateInput(18, `[{"path":"main.go","content":"x"}]`))); err != nil {
+		t.Fatalf("Run() error = %v, want the bot's own pull request accepted whatever the login's case", err)
+	}
+	if w := f.writes(); len(w) != 3 {
+		t.Errorf("writes = %q, want tree, commit and branch update", w)
 	}
 }

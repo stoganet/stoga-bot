@@ -268,7 +268,9 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 func (c *Client) trusted(u *gh.User, association string) bool {
 	if isBot(u) {
 		login := u.GetLogin()
-		return slices.Contains(c.trustedBots, login) || (login != "" && login == c.botLogin())
+		own := c.botLogin()
+		return slices.ContainsFunc(c.trustedBots, func(b string) bool { return strings.EqualFold(b, login) }) ||
+			(login != "" && strings.EqualFold(login, own))
 	}
 	return slices.Contains(trustedAssociations, association)
 }

@@ -387,6 +387,7 @@ func TestClientTrustsConfiguredBots(t *testing.T) {
 	}{
 		{name: "not configured", trustedBots: nil, want: false},
 		{name: "configured", trustedBots: []string{"coderabbitai[bot]"}, want: true},
+		{name: "configured in other case", trustedBots: []string{"CodeRabbitAI[bot]"}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
