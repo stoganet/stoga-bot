@@ -24,6 +24,8 @@ const (
 	owner   = "stoganet"
 	appID   = 7
 	ghToken = "ghs_installation_secret"
+	// appSlug differs from the bot's old hardcoded name, so a test shows the login comes from the lookup.
+	appSlug = "stoga-bot-dev"
 )
 
 func testKey(t *testing.T) []byte {
@@ -41,6 +43,14 @@ func newAppServer(t *testing.T, next http.HandlerFunc) (srv *httptest.Server, lo
 	t.Helper()
 	lookups = &atomic.Int32{}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			http.Error(w, `{"message":"no app jwt"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":7,"slug":"` + appSlug + `"}`)) // A failed write only fails the test request.
+	})
 	mux.HandleFunc("GET /orgs/"+owner+"/installation", func(w http.ResponseWriter, r *http.Request) {
 		lookups.Add(1)
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -48,7 +58,7 @@ func newAppServer(t *testing.T, next http.HandlerFunc) (srv *httptest.Server, lo
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":42}`)) // A failed write only fails the test request.
+		_, _ = w.Write([]byte(`{"id":42}`)) // As above.
 	})
 	mux.HandleFunc("POST /app/installations/42/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -95,6 +105,30 @@ func TestClientUsesInstallationToken(t *testing.T) {
 	if n := lookups.Load(); n != 1 {
 		t.Errorf("installation lookups = %d, want 1", n)
 	}
+	if got, want := c.botLogin(), appSlug+"[bot]"; got != want {
+		t.Errorf("botLogin() = %q, want %q from the App's slug", got, want)
+	}
+}
+
+func TestClientTrustsOwnLoginFromLookup(t *testing.T) {
+	t.Parallel()
+	srv, _ := newAppServer(t, http.NotFound)
+	c, err := New(appID, testKey(t), owner, srv.URL)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, err := c.client(t.Context()); err != nil {
+		t.Fatalf("client() error = %v", err)
+	}
+
+	own := &gh.User{Login: new(appSlug + "[bot]"), Type: new("Bot")}
+	old := &gh.User{Login: new("stoga-bot[bot]"), Type: new("Bot")}
+	if !c.trusted(own, "NONE") {
+		t.Error("trusted(own login) = false, want true")
+	}
+	if c.trusted(old, "NONE") {
+		t.Error("trusted(old hardcoded login) = true, want false")
+	}
 }
 
 func TestNewRejectsInvalidKey(t *testing.T) {
@@ -114,6 +148,9 @@ func TestClientRetriesInstallationLookup(t *testing.T) {
 
 	if _, err := c.client(t.Context()); err == nil || !strings.Contains(err.Error(), "installation") || strings.Contains(err.Error(), "/orgs/") {
 		t.Fatalf("client() error = %v, want the failed installation lookup without its URL", err)
+	}
+	if got := c.botLogin(); got != "" {
+		t.Errorf("botLogin() = %q after a failed connect, want it not cached", got)
 	}
 	c.owner = owner
 	if _, err := c.client(t.Context()); err != nil {
@@ -142,9 +179,13 @@ func TestClientForgetsRefusedInstallation(t *testing.T) {
 	var refuse atomic.Bool
 	var tokens atomic.Int32
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":7,"slug":"` + appSlug + `"}`)) // A failed write only fails the test request.
+	})
 	mux.HandleFunc("GET /orgs/"+owner+"/installation", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":42}`)) // A failed write only fails the test request.
+		_, _ = w.Write([]byte(`{"id":42}`)) // As above.
 	})
 	mux.HandleFunc("POST /app/installations/42/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		if refuse.Load() {
