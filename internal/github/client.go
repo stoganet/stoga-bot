@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
@@ -26,13 +27,17 @@ type Client struct {
 	baseURL string
 	app     *ghinstallation.AppsTransport
 
+	// login is the App's own login, <slug>[bot], set by the first successful lookup. It is atomic because the
+	// cached client can be dropped and looked up again while other calls read it.
+	login atomic.Pointer[string]
+
 	// mu stops waiting when the caller's ctx ends, because the first lookup may hang on GitHub.
 	mu  exsync.ChanMutex
 	api *gh.Client
 }
 
-// New checks the App's private key. The installation on owner is looked up on first use, so GitHub being down
-// does not stop the bot. baseURL is empty for github.com.
+// New checks the App's private key. The App and its installation on owner are looked up on first use, so GitHub
+// being down does not stop the bot. baseURL is empty for github.com.
 func New(appID int64, privateKey []byte, owner, baseURL string) (*Client, error) {
 	app, err := ghinstallation.NewAppsTransport(http.DefaultTransport, appID, privateKey)
 	if err != nil {
@@ -44,7 +49,15 @@ func New(appID int64, privateKey []byte, owner, baseURL string) (*Client, error)
 	return &Client{owner: owner, baseURL: baseURL, app: app, mu: exsync.NewChanMutex()}, nil
 }
 
-// client returns the installation's API client, looking the installation up on the first successful call.
+// botLogin returns the login GitHub gives the App's bot user, or "" before the first successful lookup.
+func (c *Client) botLogin() string {
+	if p := c.login.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// client returns the installation's API client, looking the App and its installation up on the first successful call.
 func (c *Client) client(ctx context.Context) (*gh.Client, error) {
 	if !c.mu.Lock(ctx) {
 		return nil, fmt.Errorf("wait for the github client: %w", ctx.Err())
@@ -57,9 +70,16 @@ func (c *Client) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Other calls wait on mu meanwhile, so the lookup gets a short deadline of its own.
+	// Other calls wait on mu meanwhile, so the lookups get a short deadline of their own.
 	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
+	self, _, err := appAPI.Apps.Get(lookupCtx, "")
+	if err != nil {
+		return nil, apiError("look up the github app", err)
+	}
+	if self.GetSlug() == "" {
+		return nil, errors.New("look up the github app: GitHub gave no slug")
+	}
 	inst, _, err := appAPI.Apps.GetOrganizationInstallation(lookupCtx, c.owner)
 	if err != nil {
 		return nil, apiError("find the github app installation", err)
@@ -73,6 +93,7 @@ func (c *Client) client(ctx context.Context) (*gh.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.login.Store(new(self.GetSlug() + "[bot]"))
 	c.api = api
 	return api, nil
 }
