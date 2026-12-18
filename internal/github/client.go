@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 	"go.mau.fi/util/exsync"
 )
 

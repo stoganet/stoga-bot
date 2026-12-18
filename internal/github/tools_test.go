@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 	"go.mau.fi/util/exsync"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
@@ -319,6 +319,7 @@ func TestToolsRejectInputBeforeCallingGitHub(t *testing.T) {
 		{name: "not json", tool: "list_files", input: `not json`},
 		{name: "path leaves the repository", tool: "read_file", input: `{"repo":"app","path":"../../../../orgs/stoganet/members"}`},
 		{name: "path reaches another owner", tool: "read_file", input: `{"repo":"app","path":"../../../other/app/contents/go.mod"}`},
+		{name: "branch with a query", tool: "read_file", input: `{"repo":"app","path":"go.mod","branch":"main&ref=other"}`},
 		{name: "encoded parent directory", tool: "read_file", input: `{"repo":"app","path":"%2e%2e/%2e%2e/x"}`},
 		{name: "empty path segment", tool: "read_file", input: `{"repo":"app","path":"a//b"}`},
 		{name: "path too long", tool: "read_file", input: `{"repo":"app","path":"` + strings.Repeat("a", 4097) + `"}`},
@@ -372,6 +373,8 @@ func TestToolsHideToken(t *testing.T) {
 		"search_code":        `{"repo":"app","query":"x"}`,
 		"list_pull_requests": `{"repo":"app"}`,
 		"get_pull_request":   `{"repo":"app","number":1}`,
+		"update_pull_request": `{"repo":"app","number":1,"message":"fix: x",` +
+			`"files":[{"path":"a.go","content":"package a\n"}]}`,
 		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
 			`"files":[{"path":"a.go","content":"package a\n"}]}`,
 	}
@@ -408,16 +411,29 @@ func TestRepoMadePrivateIsRefused(t *testing.T) {
 	}
 }
 
-func TestReadFileReadsDefaultBranch(t *testing.T) {
+func TestReadFileReadsBranch(t *testing.T) {
 	t.Parallel()
-	c, f := newTestClient(t)
-
-	if _, err := toolByName(t, c, "read_file").Run(t.Context(), json.RawMessage(`{"repo":"app","path":"go.mod"}`)); err != nil {
-		t.Fatalf("Run() error = %v", err)
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "default branch", input: `{"repo":"app","path":"go.mod"}`, want: "main"},
+		{name: "given branch", input: `{"repo":"app","path":"go.mod","branch":"stoga-bot/fix-x"}`, want: "stoga-bot/fix-x"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, f := newTestClient(t)
 
-	if len(f.refs) != 1 || f.refs[0] != "main" {
-		t.Errorf("refs = %q, want the default branch", f.refs)
+			if _, err := toolByName(t, c, "read_file").Run(t.Context(), json.RawMessage(tt.input)); err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+
+			if len(f.refs) != 1 || f.refs[0] != tt.want {
+				t.Errorf("refs = %q, want %q", f.refs, tt.want)
+			}
+		})
 	}
 }
 
@@ -494,6 +510,8 @@ func TestToolsRejectUnknownFields(t *testing.T) {
 		"search_code":        `{"repo":"app","query":"x","org":"someone"}`,
 		"list_pull_requests": `{"repo":"app","author":"someone"}`,
 		"get_pull_request":   `{"repo":"app","number":1,"ref":"x"}`,
+		"update_pull_request": `{"repo":"app","number":1,"message":"fix: x",` +
+			`"files":[{"path":"a.go","content":"x"}],"force":true}`,
 		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
 			`"files":[{"path":"a.go","content":"x"}],"base":"main"}`,
 	}

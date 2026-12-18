@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 
 var (
 	trustedAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR"}
-	trustedBots         = []string{"coderabbitai[bot]", "stoga-bot[bot]"}
+	trustedBots         = []string{"coderabbitai[bot]", botLogin}
 	htmlComment         = regexp.MustCompile(`(?s)<!--.*?-->`)
 )
 

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	gh "github.com/google/go-github/v88/github"
+	gh "github.com/google/go-github/v93/github"
 
 	"github.com/stoganet/stoga-bot/internal/agent"
 )
@@ -27,6 +27,7 @@ const (
 
 var (
 	repoName        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	gitBranch       = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
 	searchQualifier = regexp.MustCompile(`(?i)\b(repo|org|user|owner):\S`)
 	searchOR        = regexp.MustCompile(`(^|[\s()])OR([\s()]|$)`)
 	quoted          = regexp.MustCompile(`"[^"]*"`)
@@ -94,10 +95,11 @@ func (c *Client) Tools() []agent.Tool {
 		},
 		tool{
 			name:        "read_file",
-			description: "Read one file of a Stoganet repository on its default branch.",
+			description: "Read one file of a Stoganet repository, on its default branch unless a branch is given.",
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"repo":{"type":"string","description":"Repository name, for example stoganet or stoga-bot"},` +
-				`"path":{"type":"string","description":"File path, for example cmd/stoga-bot/main.go"}},` +
+				`"path":{"type":"string","description":"File path, for example cmd/stoga-bot/main.go"},` +
+				`"branch":{"type":"string","description":"Branch to read from, for example a pull request's branch; the default branch when left out"}},` +
 				`"required":["repo","path"],"additionalProperties":false}`),
 			run: c.readFile,
 		},
@@ -149,6 +151,23 @@ func (c *Client) Tools() []agent.Tool {
 				`"required":["path","content"],"additionalProperties":false}}},` +
 				`"required":["repo","branch","title","body","files"],"additionalProperties":false}`),
 			run: c.openPullRequest,
+		},
+		tool{
+			name: "update_pull_request",
+			description: "Add one commit to an open pull request from a " + branchPrefix + " branch, such as one opened with open_pull_request, " +
+				"for example to fix what a review or CI found. Each file is given whole, as its full new content; read it from the pull request's branch first. " +
+				"It cannot change other pull requests, rewrite earlier commits, delete files, or change files under .github/workflows. " +
+				"Only call it when the person asked for this change.",
+			schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"repo":{"type":"string","description":"Repository name, for example stoga-bot"},` +
+				`"number":{"type":"integer","minimum":1,"description":"Pull request number, for example 25"},` +
+				`"message":{"type":"string","description":"Conventional commit message, for example fix(github): check the branch before writing"},` +
+				`"files":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{` +
+				`"path":{"type":"string","description":"File path, for example internal/matrix/typing.go"},` +
+				`"content":{"type":"string","description":"The file's full new content"}},` +
+				`"required":["path","content"],"additionalProperties":false}}},` +
+				`"required":["repo","number","message","files"],"additionalProperties":false}`),
+			run: c.updatePullRequest,
 		},
 	}
 }
@@ -279,8 +298,9 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 }
 
 type readFileInput struct {
-	Repo string `json:"repo"`
-	Path string `json:"path"`
+	Repo   string `json:"repo"`
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
 }
 
 func (c *Client) readFile(ctx context.Context, input json.RawMessage) (string, error) {
@@ -295,11 +315,18 @@ func (c *Client) readFile(ctx context.Context, input json.RawMessage) (string, e
 	if filePath == "" {
 		return "", errors.New("path is required")
 	}
+	if in.Branch != "" && !gitBranch.MatchString(in.Branch) {
+		return "", errors.New("invalid branch name")
+	}
 	repo, err := c.publicRepo(ctx, in.Repo)
 	if err != nil {
 		return "", err
 	}
-	file, dir, _, err := repo.api.Repositories.GetContents(ctx, c.owner, repo.name, filePath, &gh.RepositoryContentGetOptions{Ref: repo.branch})
+	ref := repo.branch
+	if in.Branch != "" {
+		ref = in.Branch
+	}
+	file, dir, _, err := repo.api.Repositories.GetContents(ctx, c.owner, repo.name, filePath, &gh.RepositoryContentGetOptions{Ref: ref})
 	if err != nil {
 		c.forgetInstallation(ctx, repo.api, err)
 		return "", apiError("read file", err)
