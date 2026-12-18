@@ -55,7 +55,7 @@ func newPullsTestClient(t *testing.T, routes map[string]string) (*Client, *fakeP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Client{api: api, owner: owner, mu: exsync.NewChanMutex()}, f
+	return &Client{api: api, owner: owner, trustedBots: []string{"coderabbitai[bot]"}, mu: exsync.NewChanMutex()}, f
 }
 
 func pullRoutes() map[string]string {

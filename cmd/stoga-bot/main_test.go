@@ -31,6 +31,7 @@ var validEnv = map[string]string{
 	"ANTHROPIC_API_KEY":          sentinelAPIKey,
 	"GITHUB_APP_ID":              "7",
 	"GITHUB_APP_PRIVATE_KEY":     testPEMKey(),
+	"GITHUB_OWNER":               "stoganet",
 }
 
 // testPEMKey is a throwaway RSA key, so the GitHub client can be built.
@@ -60,6 +61,8 @@ func TestRun(t *testing.T) {
 		{name: "invalid homeserver keeps the password out", env: withEnv("MATRIX_HOMESERVER_URL", "https://u:"+sentinelPassword+"@host:bad"), wantErr: "load config"},
 		{name: "stops on cancel", env: validEnv, wantStderr: `"message":"shutting down"`},
 		{name: "logs the bot user", env: validEnv, wantStderr: `"user_id":"@bot:example.org"`},
+		{name: "logs that GitHub is on", env: validEnv, wantStderr: `"github":true`},
+		{name: "starts without GitHub", env: withoutEnv("GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_OWNER"), wantStderr: `"github":false`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,4 +145,12 @@ func TestRunStopsOnInvalidGitHubKey(t *testing.T) {
 	if entries, err := os.ReadDir(dataDir); err != nil || len(entries) != 0 {
 		t.Errorf("data dir entries = %v, %v; want none, the key is checked before the database", entries, err)
 	}
+}
+
+func withoutEnv(keys ...string) map[string]string {
+	env := maps.Clone(validEnv)
+	for _, k := range keys {
+		delete(env, k)
+	}
+	return env
 }
