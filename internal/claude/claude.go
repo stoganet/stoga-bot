@@ -23,15 +23,27 @@ const (
 	maxRounds = 20
 )
 
-//go:embed system.md
-var system string
+var (
+	//go:embed system.md
+	system string
+	// code tells the model about the GitHub tools, so it is left out when the bot has none.
+	//go:embed code.md
+	code string
+)
 
 type Client struct {
-	api anthropic.Client
+	api    anthropic.Client
+	system string
 }
 
-func New(apiKey string, opts ...option.RequestOption) *Client {
-	return &Client{api: anthropic.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...)}
+// New returns a client for the Claude API. withCode adds the instructions for working on code, for a bot that has
+// the GitHub tools.
+func New(apiKey string, withCode bool, opts ...option.RequestOption) *Client {
+	prompt := system
+	if withCode {
+		prompt += "\n" + code
+	}
+	return &Client{api: anthropic.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...), system: prompt}
 }
 
 func (c *Client) Encode(msgs []agent.Message) (agent.Entry, error) {
@@ -74,7 +86,7 @@ func (c *Client) Complete(ctx context.Context, entries []agent.Entry, tools []ag
 		Model:        model,
 		MaxTokens:    maxTokens,
 		Messages:     history,
-		System:       []anthropic.BetaTextBlockParam{{Text: system}},
+		System:       []anthropic.BetaTextBlockParam{{Text: c.system}},
 		OutputConfig: anthropic.BetaOutputConfigParam{Effort: anthropic.BetaOutputConfigEffortLow},
 		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
 		ContextManagement: anthropic.BetaContextManagementConfigParam{

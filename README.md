@@ -27,9 +27,12 @@ All configuration comes from environment variables. Nothing secret is stored in 
 | `MATRIX_PICKLE_KEY` | Secret that encrypts the bot's keys in its database |
 | `MATRIX_RECOVERY_PASSPHRASE` | Secret that unlocks the bot's cross-signing keys stored on the homeserver |
 | `ANTHROPIC_API_KEY` | Claude API key the bot answers with |
-| `GITHUB_APP_ID` | ID of the GitHub App the bot reads code and opens pull requests as |
-| `GITHUB_APP_PRIVATE_KEY` | That App's private key, PEM; newlines may be written as `\n` |
-| `GITHUB_OWNER` | GitHub organization whose public repositories the bot may read, `stoganet` by default |
+| `GITHUB_APP_ID` | Optional. ID of the GitHub App the bot reads code and opens pull requests as |
+| `GITHUB_APP_PRIVATE_KEY` | Optional. That App's private key, PEM; newlines may be written as `\n` |
+| `GITHUB_OWNER` | Optional. GitHub organization whose public repositories the bot may read, such as `stoganet` |
+| `GITHUB_TRUSTED_BOTS` | Optional. Comma-separated logins of other bots whose pull requests and reviews the bot may read, such as `coderabbitai[bot]` |
 | `DATA_DIR` | Directory for the bot's database, `/data` by default |
+
+`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_OWNER` are set together or all left out. Without them, the bot runs without its code tools.
 
 Install the GitHub App on `GITHUB_OWNER` with read and write access to Contents and Pull requests, read access to Metadata and Checks, and no access to Actions or Workflows. The bot writes only to new branches named `stoga-bot/...`; protect the default branch so changes reach it only through a reviewed pull request.

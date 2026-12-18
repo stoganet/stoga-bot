@@ -361,7 +361,7 @@ func TestToolsHideToken(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"message":"` + ghToken + `"}`)) // A failed write only fails the test request.
 	})
-	c, err := New(appID, testKey(t), owner, srv.URL)
+	c, err := New(appID, testKey(t), owner, srv.URL, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}

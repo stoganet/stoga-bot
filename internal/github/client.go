@@ -26,6 +26,8 @@ type Client struct {
 	owner   string
 	baseURL string
 	app     *ghinstallation.AppsTransport
+	// trustedBots are the bot logins, besides the App's own, whose text may reach the model.
+	trustedBots []string
 
 	// login is the App's own login, <slug>[bot], set by the first successful lookup. It is atomic because the
 	// cached client can be dropped and looked up again while other calls read it.
@@ -37,8 +39,9 @@ type Client struct {
 }
 
 // New checks the App's private key. The App and its installation on owner are looked up on first use, so GitHub
-// being down does not stop the bot. baseURL is empty for github.com.
-func New(appID int64, privateKey []byte, owner, baseURL string) (*Client, error) {
+// being down does not stop the bot. baseURL is empty for github.com. trustedBots are other bots, such as a review
+// bot, whose pull requests and reviews the model may read.
+func New(appID int64, privateKey []byte, owner, baseURL string, trustedBots []string) (*Client, error) {
 	app, err := ghinstallation.NewAppsTransport(http.DefaultTransport, appID, privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("github app key: %w", err)
@@ -46,7 +49,7 @@ func New(appID int64, privateKey []byte, owner, baseURL string) (*Client, error)
 	if baseURL != "" {
 		app.BaseURL = baseURL
 	}
-	return &Client{owner: owner, baseURL: baseURL, app: app, mu: exsync.NewChanMutex()}, nil
+	return &Client{owner: owner, baseURL: baseURL, app: app, trustedBots: trustedBots, mu: exsync.NewChanMutex()}, nil
 }
 
 // botLogin returns the login GitHub gives the App's bot user, or "" before the first successful lookup.

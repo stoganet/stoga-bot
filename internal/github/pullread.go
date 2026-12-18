@@ -265,11 +265,12 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 }
 
 // trusted reports whether text by u, with the given relationship to the repository, may reach the model.
-// Of the bots, only CodeRabbit and the App itself are trusted.
 func (c *Client) trusted(u *gh.User, association string) bool {
 	if isBot(u) {
 		login := u.GetLogin()
-		return login == "coderabbitai[bot]" || (login != "" && login == c.botLogin())
+		own := c.botLogin()
+		return slices.ContainsFunc(c.trustedBots, func(b string) bool { return strings.EqualFold(b, login) }) ||
+			(login != "" && strings.EqualFold(login, own))
 	}
 	return slices.Contains(trustedAssociations, association)
 }

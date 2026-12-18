@@ -62,13 +62,17 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	gitHub, err := github.New(int64(cfg.GitHubAppID), pemKey(cfg.GitHubAppKey), cfg.GitHubOwner, "")
-	if err != nil {
-		return fmt.Errorf("github: %w", err)
+	var tools []agent.Tool
+	if cfg.GitHub() {
+		gitHub, err := github.New(int64(cfg.GitHubAppID), pemKey(cfg.GitHubAppKey), cfg.GitHubOwner, "", cfg.GitHubTrustedBots)
+		if err != nil {
+			return fmt.Errorf("github: %w", err)
+		}
+		tools = gitHub.Tools()
 	}
 
 	log := zerolog.New(stderr).Level(zerolog.InfoLevel).With().Timestamp().Logger()
-	log.Info().Str("version", version).Stringer("user_id", cfg.UserID).Msg("starting")
+	log.Info().Str("version", version).Stringer("user_id", cfg.UserID).Bool("github", cfg.GitHub()).Msg("starting")
 	defer log.Info().Msg("shutting down")
 
 	db, err := database.Open(ctx, filepath.Join(cfg.DataDir, "stoga-bot.db"))
@@ -91,7 +95,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	if err != nil {
 		return fmt.Errorf("history store: %w", err)
 	}
-	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, gitHub.Tools())
+	a := agent.New(claude.New(cfg.AnthropicAPIKey, cfg.GitHub()), store, agentTimeout, tools)
 
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,

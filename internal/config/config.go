@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/caarlos0/env/v11"
 	"maunium.net/go/mautrix/id"
@@ -19,11 +20,15 @@ type Config struct {
 	PickleKey          string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
 	RecoveryPassphrase string    `env:"MATRIX_RECOVERY_PASSPHRASE,required,notEmpty"`
 	AnthropicAPIKey    string    `env:"ANTHROPIC_API_KEY,required,notEmpty"`
-	GitHubAppID        AppID     `env:"GITHUB_APP_ID,required,notEmpty"`
-	GitHubAppKey       string    `env:"GITHUB_APP_PRIVATE_KEY,required,notEmpty"`
-	GitHubOwner        string    `env:"GITHUB_OWNER" envDefault:"stoganet"`
+	GitHubAppID        AppID     `env:"GITHUB_APP_ID"`
+	GitHubAppKey       string    `env:"GITHUB_APP_PRIVATE_KEY"`
+	GitHubOwner        string    `env:"GITHUB_OWNER"`
+	GitHubTrustedBots  []string  `env:"GITHUB_TRUSTED_BOTS"`
 	DataDir            string    `env:"DATA_DIR" envDefault:"/data"`
 }
+
+// GitHub reports whether the GitHub tools are configured. Load makes sure they are configured fully or not at all.
+func (c Config) GitHub() bool { return c.GitHubAppID != 0 }
 
 // AppID is a GitHub App ID. Its parse error never quotes the value, which could be a key pasted into the wrong
 // variable.
@@ -38,7 +43,12 @@ func (a *AppID) UnmarshalText(text []byte) error {
 	return nil
 }
 
-var gitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$`)
+var (
+	gitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$`)
+	gitHubBot   = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}\[bot\]$`)
+)
+
+var gitHubVars = []string{"GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_OWNER"}
 
 func Load(environ map[string]string) (Config, error) {
 	cfg, err := env.ParseAsWithOptions[Config](env.Options{Environment: environ})
@@ -55,8 +65,8 @@ func Load(environ map[string]string) (Config, error) {
 	if _, _, err := cfg.AdminUserID.ParseAndValidateStrict(); err != nil {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID is not a valid Matrix user ID")
 	}
-	if !gitHubOwner.MatchString(cfg.GitHubOwner) {
-		return Config{}, errors.New("GITHUB_OWNER must be a GitHub organization name")
+	if err := checkGitHub(environ, cfg); err != nil {
+		return Config{}, err
 	}
 	if cfg.AdminUserID == cfg.UserID {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must not be the bot itself")
@@ -66,6 +76,36 @@ func Load(environ map[string]string) (Config, error) {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID must be on the same server as MATRIX_USER_ID")
 	}
 	return cfg, nil
+}
+
+// checkGitHub refuses a half-configured GitHub App, which would otherwise start the bot without its code tools.
+func checkGitHub(environ map[string]string, cfg Config) error {
+	var set, missing []string
+	for _, v := range gitHubVars {
+		if environ[v] != "" {
+			set = append(set, v)
+		} else {
+			missing = append(missing, v)
+		}
+	}
+	if len(set) == 0 {
+		if environ["GITHUB_TRUSTED_BOTS"] != "" {
+			return errors.New("GITHUB_TRUSTED_BOTS needs the GitHub App to be configured")
+		}
+		return nil
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the GitHub App is configured only in part; also set %s", strings.Join(missing, " and "))
+	}
+	if !gitHubOwner.MatchString(cfg.GitHubOwner) {
+		return errors.New("GITHUB_OWNER must be a GitHub organization name")
+	}
+	for _, b := range cfg.GitHubTrustedBots {
+		if !gitHubBot.MatchString(b) {
+			return errors.New("GITHUB_TRUSTED_BOTS must be a comma-separated list of bot logins such as coderabbitai[bot]")
+		}
+	}
+	return nil
 }
 
 func validHomeserverURL(raw string) bool {

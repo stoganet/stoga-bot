@@ -83,7 +83,7 @@ func TestClientUsesInstallationToken(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"default_branch":"main"}`)) // A failed write only fails the test request.
 	})
-	c, err := New(appID, testKey(t), owner, srv.URL)
+	c, err := New(appID, testKey(t), owner, srv.URL, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -113,7 +113,7 @@ func TestClientUsesInstallationToken(t *testing.T) {
 func TestClientTrustsOwnLoginFromLookup(t *testing.T) {
 	t.Parallel()
 	srv, _ := newAppServer(t, http.NotFound)
-	c, err := New(appID, testKey(t), owner, srv.URL)
+	c, err := New(appID, testKey(t), owner, srv.URL, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -133,7 +133,7 @@ func TestClientTrustsOwnLoginFromLookup(t *testing.T) {
 
 func TestNewRejectsInvalidKey(t *testing.T) {
 	t.Parallel()
-	if _, err := New(appID, []byte("not a key"), owner, ""); err == nil {
+	if _, err := New(appID, []byte("not a key"), owner, "", nil); err == nil {
 		t.Fatal("New() error = nil, want an error")
 	}
 }
@@ -141,7 +141,7 @@ func TestNewRejectsInvalidKey(t *testing.T) {
 func TestClientRetriesInstallationLookup(t *testing.T) {
 	t.Parallel()
 	srv, _ := newAppServer(t, http.NotFound)
-	c, err := New(appID, testKey(t), "not-installed", srv.URL)
+	c, err := New(appID, testKey(t), "not-installed", srv.URL, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -160,7 +160,7 @@ func TestClientRetriesInstallationLookup(t *testing.T) {
 
 func TestClientStopsWaitingWhenCtxEnds(t *testing.T) {
 	t.Parallel()
-	c, err := New(appID, testKey(t), owner, "")
+	c, err := New(appID, testKey(t), owner, "", nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -204,7 +204,7 @@ func TestClientForgetsRefusedInstallation(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	c, err := New(appID, testKey(t), owner, srv.URL)
+	c, err := New(appID, testKey(t), owner, srv.URL, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -232,7 +232,7 @@ func TestClientForgetsRevokedToken(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"message":"Bad credentials"}`)) // A failed write only fails the test request.
 	})
-	c, err := New(appID, testKey(t), owner, srv.URL)
+	c, err := New(appID, testKey(t), owner, srv.URL, nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -250,7 +250,7 @@ func TestClientForgetsRevokedToken(t *testing.T) {
 
 func TestForgetInstallationKeepsNewerClient(t *testing.T) {
 	t.Parallel()
-	c, err := New(appID, testKey(t), owner, "")
+	c, err := New(appID, testKey(t), owner, "", nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -292,7 +292,7 @@ func TestForgetInstallationOnlyOnRefusedToken(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			c, err := New(appID, testKey(t), owner, "")
+			c, err := New(appID, testKey(t), owner, "", nil)
 			if err != nil {
 				t.Fatalf("New() error = %v", err)
 			}
@@ -313,7 +313,7 @@ func TestForgetInstallationOnlyOnRefusedToken(t *testing.T) {
 
 func TestForgetInstallationAfterCtxEnded(t *testing.T) {
 	t.Parallel()
-	c, err := New(appID, testKey(t), owner, "")
+	c, err := New(appID, testKey(t), owner, "", nil)
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -374,5 +374,31 @@ func TestAPIErrorKeepsCtxErrors(t *testing.T) {
 		if !errors.Is(err, ctxErr) || strings.Contains(err.Error(), "USER-TEXT") {
 			t.Errorf("apiError() = %v, want %v without the URL", err, ctxErr)
 		}
+	}
+}
+
+func TestClientTrustsConfiguredBots(t *testing.T) {
+	t.Parallel()
+	rabbit := &gh.User{Login: new("coderabbitai[bot]"), Type: new("Bot")}
+	tests := []struct {
+		name        string
+		trustedBots []string
+		want        bool
+	}{
+		{name: "not configured", trustedBots: nil, want: false},
+		{name: "configured", trustedBots: []string{"coderabbitai[bot]"}, want: true},
+		{name: "configured in other case", trustedBots: []string{"CodeRabbitAI[bot]"}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, err := New(appID, testKey(t), owner, "", tt.trustedBots)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			if got := c.trusted(rabbit, "NONE"); got != tt.want {
+				t.Errorf("trusted(coderabbitai[bot]) = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
