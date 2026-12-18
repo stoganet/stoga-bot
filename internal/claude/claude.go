@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	model     = anthropic.ModelClaudeSonnet5_5
-	maxTokens = 4000
+	model = anthropic.ModelClaudeSonnet5_5
+	// The SDK refuses non-streaming requests above about 21,333 output tokens.
+	maxTokens = 21000
 	maxRounds = 20
 )
 
