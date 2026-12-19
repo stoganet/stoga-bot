@@ -23,27 +23,16 @@ const (
 	maxRounds = 20
 )
 
-var (
-	//go:embed system.md
-	system string
-	// code tells the model about the GitHub tools, so it is left out when the bot has none.
-	//go:embed code.md
-	code string
-)
+//go:embed system.md
+var system string
 
 type Client struct {
 	api    anthropic.Client
 	system string
 }
 
-// New returns a client for the Claude API. withCode adds the instructions for working on code, for a bot that has
-// the GitHub tools.
-func New(apiKey string, withCode bool, opts ...option.RequestOption) *Client {
-	prompt := system
-	if withCode {
-		prompt += "\n" + code
-	}
-	return &Client{api: anthropic.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...), system: prompt}
+func New(apiKey string, opts ...option.RequestOption) *Client {
+	return &Client{api: anthropic.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...), system: system}
 }
 
 func (c *Client) Encode(msgs []agent.Message) (agent.Entry, error) {
