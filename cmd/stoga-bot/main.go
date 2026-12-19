@@ -62,13 +62,18 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	var tools []agent.Tool
+	roomTools := map[string][]agent.Tool{}
 	if cfg.GitHub() {
 		gitHub, err := github.New(int64(cfg.GitHubAppID), pemKey(cfg.GitHubAppKey), cfg.GitHubOwner, "", cfg.GitHubTrustedBots)
 		if err != nil {
 			return fmt.Errorf("github: %w", err)
 		}
-		tools = append(gitHub.ReadTools(), gitHub.WriteTools()...)
+		for _, r := range cfg.GitHubReadRooms {
+			roomTools[r.String()] = append(roomTools[r.String()], gitHub.ReadTools()...)
+		}
+		for _, r := range cfg.GitHubWriteRooms {
+			roomTools[r.String()] = append(roomTools[r.String()], gitHub.WriteTools()...)
+		}
 	}
 
 	log := zerolog.New(stderr).Level(zerolog.InfoLevel).With().Timestamp().Logger()
@@ -95,7 +100,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	if err != nil {
 		return fmt.Errorf("history store: %w", err)
 	}
-	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, tools)
+	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, roomTools)
 
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,

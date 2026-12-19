@@ -85,16 +85,20 @@ type Agent struct {
 	model   Model
 	store   Store
 	timeout time.Duration
-	tools   []Tool
+	tools   map[string][]Tool
 	busy    *exsync.Set[Thread]
 }
 
-func New(model Model, store Store, timeout time.Duration, tools []Tool) *Agent {
-	capped := make([]Tool, len(tools))
-	for i, t := range tools {
-		capped[i] = cappedTool{t}
+func New(model Model, store Store, timeout time.Duration, roomTools map[string][]Tool) *Agent {
+	tools := make(map[string][]Tool, len(roomTools))
+	for room, list := range roomTools {
+		capped := make([]Tool, len(list))
+		for i, t := range list {
+			capped[i] = cappedTool{t}
+		}
+		tools[room] = capped
 	}
-	return &Agent{model: model, store: store, timeout: timeout, tools: capped, busy: exsync.NewSet[Thread]()}
+	return &Agent{model: model, store: store, timeout: timeout, tools: tools, busy: exsync.NewSet[Thread]()}
 }
 
 // Answer stores msg, then answers the thread's unsent messages in one turn. If the thread is
@@ -127,7 +131,7 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	if err != nil {
 		return fmt.Errorf("encode messages: %w", err)
 	}
-	completion, err := a.model.Complete(turnCtx, append(entries, prompt), a.tools)
+	completion, err := a.model.Complete(turnCtx, append(entries, prompt), a.tools[t.RoomID])
 	if err != nil && ctx.Err() == nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("%w: turn timed out: %w", ErrNoAnswer, err)
 	}

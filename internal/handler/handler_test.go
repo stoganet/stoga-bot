@@ -22,6 +22,7 @@ import (
 const (
 	admin    id.UserID = "@admin:example.org"
 	stranger id.UserID = "@stranger:example.org"
+	member   id.UserID = "@member:example.org"
 	answer             = "the answer"
 )
 
@@ -35,6 +36,7 @@ func TestHandleInvite(t *testing.T) {
 		want    bool
 	}{
 		{name: "admin", inviter: admin, want: true},
+		{name: "member", inviter: member, want: false},
 		{name: "stranger", inviter: stranger, want: false},
 	}
 	for _, tt := range tests {
@@ -68,9 +70,10 @@ func TestHandleEvent(t *testing.T) {
 		{name: "admin before start", sender: admin, sent: started.Add(-time.Second), encrypted: true, verified: true},
 		{name: "admin from unverified device", sender: admin, sent: after, encrypted: true, want: []string{"reply: Verify this device to use the bot."}},
 		{name: "admin in unencrypted room", sender: admin, sent: after, want: []string{"reply: I only answer in encrypted rooms."}},
-		{name: "stranger", sender: stranger, sent: after, encrypted: true, verified: true},
-		{name: "stranger from unverified device", sender: stranger, sent: after, encrypted: true},
-		{name: "stranger in unencrypted room", sender: stranger, sent: after},
+		{name: "member", sender: member, sent: after, encrypted: true, verified: true, want: answered},
+		{name: "member before start", sender: member, sent: started.Add(-time.Second), encrypted: true, verified: true},
+		{name: "member from unverified device", sender: member, sent: after, encrypted: true, want: []string{"reply: Verify this device to use the bot."}},
+		{name: "member in unencrypted room", sender: member, sent: after, want: []string{"reply: I only answer in encrypted rooms."}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

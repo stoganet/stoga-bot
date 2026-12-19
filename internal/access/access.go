@@ -13,7 +13,3 @@ func New(admin id.UserID) Policy {
 func (p Policy) AcceptInvite(inviter id.UserID) bool {
 	return inviter == p.admin
 }
-
-func (p Policy) Answer(sender id.UserID) bool {
-	return sender == p.admin
-}

@@ -46,7 +46,7 @@ func (h Handler) HandleInvite(_ context.Context, inv matrix.Invite) bool {
 
 func (h Handler) HandleEvent(ctx context.Context, r matrix.Replier, ev matrix.Event) {
 	l := h.log.With().Stringer("room_id", ev.RoomID).Stringer("event_id", ev.EventID).Stringer("sender", ev.Sender).Logger()
-	if ev.Sent.Before(h.started) || !h.policy.Answer(ev.Sender) {
+	if ev.Sent.Before(h.started) {
 		l.Info().Msg("message ignored")
 		return
 	}
