@@ -544,24 +544,38 @@ func (f fakeTool) Run(context.Context, json.RawMessage) (string, error) {
 	return f.out, f.err
 }
 
-func TestAnswerGivesToolsToModel(t *testing.T) {
+func TestAnswerGivesToolsOfTheRoom(t *testing.T) {
 	t.Parallel()
-	e := setup(echo)
-	e.agent = New(e.model, e.store, time.Minute, []Tool{fakeTool{name: "a"}, fakeTool{name: "b"}})
+	tests := []struct {
+		name   string
+		thread Thread
+		want   []string
+	}{
+		{name: "room with tools", thread: Thread{RoomID: "!dev:example.org", RootID: "$root"}, want: []string{"a", "b"}},
+		{name: "other room with tools", thread: Thread{RoomID: "!family:example.org", RootID: "$root"}, want: []string{"a"}},
+		{name: "room without tools", thread: Thread{RoomID: "!chat:example.org", RootID: "$root"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := setup(echo)
+			e.agent = New(e.model, e.store, time.Minute, map[string][]Tool{
+				"!dev:example.org":    {fakeTool{name: "a"}, fakeTool{name: "b"}},
+				"!family:example.org": {fakeTool{name: "a"}},
+			})
 
-	if err := e.answer(t, thread, "hi"); err != nil {
-		t.Fatalf("Answer() error = %v", err)
-	}
+			if err := e.answer(t, tt.thread, "hi"); err != nil {
+				t.Fatalf("Answer() error = %v", err)
+			}
 
-	if len(e.model.tools) != 1 {
-		t.Fatalf("model calls = %d, want 1", len(e.model.tools))
-	}
-	var names []string
-	for _, tool := range e.model.tools[0] {
-		names = append(names, tool.Name())
-	}
-	if !slices.Equal(names, []string{"a", "b"}) {
-		t.Errorf("tools = %v, want [a b]", names)
+			var names []string
+			for _, tool := range e.model.tools[0] {
+				names = append(names, tool.Name())
+			}
+			if !slices.Equal(names, tt.want) {
+				t.Errorf("tools = %v, want %v", names, tt.want)
+			}
+		})
 	}
 }
 
@@ -604,9 +618,7 @@ func TestToolOutputIsCapped(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			a := New(nil, nil, time.Minute, []Tool{fakeTool{name: "big", out: tt.out}})
-
-			got, err := a.tools[0].Run(t.Context(), nil)
+			got, err := cappedTool{fakeTool{name: "big", out: tt.out}}.Run(t.Context(), nil)
 
 			if err != nil || got != tt.want {
 				t.Errorf("Run() = %d bytes ending %q, %v; want %d bytes ending %q", len(got), got[max(0, len(got)-20):], err, len(tt.want), tt.want[max(0, len(tt.want)-20):])
@@ -618,18 +630,14 @@ func TestToolOutputIsCapped(t *testing.T) {
 func TestToolErrorPassesThroughCap(t *testing.T) {
 	t.Parallel()
 	errTool := errors.New("not found")
-	a := New(nil, nil, time.Minute, []Tool{fakeTool{name: "x", err: errTool}})
-
-	if _, err := a.tools[0].Run(t.Context(), nil); !errors.Is(err, errTool) {
+	if _, err := (cappedTool{fakeTool{name: "x", err: errTool}}).Run(t.Context(), nil); !errors.Is(err, errTool) {
 		t.Errorf("Run() error = %v, want %v", err, errTool)
 	}
 }
 
 func TestToolErrorIsCapped(t *testing.T) {
 	t.Parallel()
-	a := New(nil, nil, time.Minute, []Tool{fakeTool{name: "x", err: errors.New(strings.Repeat("e", maxToolOutput+1))}})
-
-	_, err := a.tools[0].Run(t.Context(), nil)
+	_, err := cappedTool{fakeTool{name: "x", err: errors.New(strings.Repeat("e", maxToolOutput+1))}}.Run(t.Context(), nil)
 
 	if want := strings.Repeat("e", maxToolOutput-len(truncatedNote)) + truncatedNote; err == nil || err.Error() != want {
 		t.Errorf("Run() error is %d bytes, want %d", len(fmt.Sprint(err)), len(want))
@@ -652,9 +660,7 @@ func TestToolRunIsLogged(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
 			ctx := zerolog.New(&buf).WithContext(t.Context())
-			a := New(nil, nil, time.Minute, []Tool{tt.tool})
-
-			_, _ = a.tools[0].Run(ctx, json.RawMessage(`{"secret":"user data"}`)) // The log is what this test checks.
+			_, _ = cappedTool{tt.tool}.Run(ctx, json.RawMessage(`{"secret":"user data"}`)) // The log is what this test checks.
 
 			var got struct {
 				Level       string   `json:"level"`
