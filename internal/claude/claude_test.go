@@ -43,12 +43,12 @@ func newServer(t *testing.T, status int, body string) (*Client, *http.Request, *
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
-	return New(apiKey, false, option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), &got, &gotBody
+	return New(apiKey, option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), &got, &gotBody
 }
 
 func TestEncode(t *testing.T) {
 	t.Parallel()
-	c := New(apiKey, false)
+	c := New(apiKey)
 
 	entry, err := c.Encode([]agent.Message{
 		{Sender: "@alice:example.org", Text: "AT&T's \"plan\"", Sent: sent},
@@ -202,24 +202,13 @@ func TestCompleteErrorHidesAPIKey(t *testing.T) {
 
 func TestSystemPrompt(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name     string
-		withCode bool
-	}{
-		{name: "without GitHub tools", withCode: false},
-		{name: "with GitHub tools", withCode: true},
+	got := New(apiKey).system
+	if !strings.HasPrefix(got, "You are stoga-bot") {
+		t.Errorf("system prompt starts with %q, want the embedded system.md", got[:min(len(got), 40)])
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := New(apiKey, tt.withCode).system
-			if !strings.HasPrefix(got, "You are stoga-bot") {
-				t.Errorf("system prompt starts with %q, want the embedded system.md", got[:min(len(got), 40)])
-			}
-			if has := strings.Contains(got, "open_pull_request"); has != tt.withCode {
-				t.Errorf("system prompt mentions open_pull_request = %v, want %v", has, tt.withCode)
-			}
-		})
+	// The GitHub instructions come with the tools, so a room without them never sees them.
+	if strings.Contains(got, "pull request") {
+		t.Error("system prompt mentions pull requests")
 	}
 }
 
@@ -284,7 +273,7 @@ func newSequenceServer(t *testing.T, bodies ...string) (*Client, func() [][]byte
 		_, _ = io.WriteString(w, bodies[min(n, len(bodies)-1)])
 	}))
 	t.Cleanup(srv.Close)
-	return New(apiKey, false, option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), func() [][]byte {
+	return New(apiKey, option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), func() [][]byte {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(got)

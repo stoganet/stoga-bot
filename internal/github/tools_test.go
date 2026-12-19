@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -185,7 +186,7 @@ func newTestClient(t *testing.T) (*Client, *fakeGitHub) {
 
 func toolByName(t *testing.T, c *Client, name string) agent.Tool {
 	t.Helper()
-	for _, tl := range c.Tools() {
+	for _, tl := range allTools(c) {
 		if tl.Name() == name {
 			return tl
 		}
@@ -197,7 +198,7 @@ func toolByName(t *testing.T, c *Client, name string) agent.Tool {
 func TestToolSchemas(t *testing.T) {
 	t.Parallel()
 	c, _ := newTestClient(t)
-	for _, tl := range c.Tools() {
+	for _, tl := range allTools(c) {
 		var schema struct {
 			Type       string                     `json:"type"`
 			Properties map[string]json.RawMessage `json:"properties"`
@@ -215,6 +216,46 @@ func TestToolSchemas(t *testing.T) {
 		}
 		if tl.Description() == "" {
 			t.Errorf("%s has no description", tl.Name())
+		}
+	}
+}
+
+func allTools(c *Client) []agent.Tool {
+	return append(c.ReadTools(), c.WriteTools()...)
+}
+
+func toolNames(tools []agent.Tool) []string {
+	names := make([]string, len(tools))
+	for i, tl := range tools {
+		names[i] = tl.Name()
+	}
+	return names
+}
+
+func TestToolsSplitIntoReadAndWrite(t *testing.T) {
+	t.Parallel()
+	c, _ := newTestClient(t)
+	wantRead := []string{"list_repos", "list_files", "read_file", "search_code", "list_pull_requests", "get_pull_request"}
+	wantWrite := []string{"open_pull_request", "update_pull_request"}
+	if got := toolNames(c.ReadTools()); !slices.Equal(got, wantRead) {
+		t.Errorf("ReadTools() = %v, want %v", got, wantRead)
+	}
+	if got := toolNames(c.WriteTools()); !slices.Equal(got, wantWrite) {
+		t.Errorf("WriteTools() = %v, want %v", got, wantWrite)
+	}
+}
+
+func TestOnlyWriteToolsCarryWriteRules(t *testing.T) {
+	t.Parallel()
+	c, _ := newTestClient(t)
+	for _, tl := range c.ReadTools() {
+		if strings.Contains(tl.Description(), writeRules) {
+			t.Errorf("read tool %s carries the write rules", tl.Name())
+		}
+	}
+	for _, tl := range c.WriteTools() {
+		if !strings.Contains(tl.Description(), writeRules) {
+			t.Errorf("write tool %s lacks the write rules", tl.Name())
 		}
 	}
 }
@@ -378,7 +419,7 @@ func TestToolsHideToken(t *testing.T) {
 		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
 			`"files":[{"path":"a.go","content":"package a\n"}]}`,
 	}
-	for _, tl := range c.Tools() {
+	for _, tl := range allTools(c) {
 		out, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()]))
 		// Only a request sent with the installation token reaches the handler and gets the 500.
 		if err == nil || !strings.Contains(err.Error(), "GitHub answered 500") {
@@ -515,7 +556,7 @@ func TestToolsRejectUnknownFields(t *testing.T) {
 		"open_pull_request": `{"repo":"app","branch":"fix-x","title":"fix: x","body":"Fixes x.",` +
 			`"files":[{"path":"a.go","content":"x"}],"base":"main"}`,
 	}
-	for _, tl := range c.Tools() {
+	for _, tl := range allTools(c) {
 		if _, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()])); err == nil {
 			t.Errorf("%s Run() with an unknown field error = nil, want an error", tl.Name())
 		}

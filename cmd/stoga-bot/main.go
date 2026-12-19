@@ -68,7 +68,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		if err != nil {
 			return fmt.Errorf("github: %w", err)
 		}
-		tools = gitHub.Tools()
+		tools = append(gitHub.ReadTools(), gitHub.WriteTools()...)
 	}
 
 	log := zerolog.New(stderr).Level(zerolog.InfoLevel).With().Timestamp().Logger()
@@ -95,7 +95,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 	if err != nil {
 		return fmt.Errorf("history store: %w", err)
 	}
-	a := agent.New(claude.New(cfg.AnthropicAPIKey, cfg.GitHub()), store, agentTimeout, tools)
+	a := agent.New(claude.New(cfg.AnthropicAPIKey), store, agentTimeout, tools)
 
 	client, err := matrix.Open(ctx, matrix.Config{
 		HomeserverURL:      cfg.HomeserverURL,

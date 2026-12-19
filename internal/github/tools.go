@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -76,13 +77,21 @@ type searchOutput struct {
 	Note              string        `json:"note,omitempty"`
 }
 
-func (c *Client) Tools() []agent.Tool {
+// writeRules is how the model writes changes, shared by the tools that write to a repository.
+//
+//go:embed write.md
+var writeRules string
+
+// ReadTools returns the tools that read Stoganet's public repositories and their pull requests.
+func (c *Client) ReadTools() []agent.Tool {
 	return []agent.Tool{
 		tool{
-			name:        "list_repos",
-			description: "List Stoganet's public repositories with their descriptions. Use it to find which repository holds the code you need.",
-			schema:      json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
-			run:         c.listRepos,
+			name: "list_repos",
+			description: "List Stoganet's public repositories with their descriptions. Use it to find which repository holds the code you need. " +
+				"Questions about Stoganet's code and development are on-topic: read the code before you answer instead of guessing, " +
+				"and say which files your answer is based on.",
+			schema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+			run:    c.listRepos,
 		},
 		tool{
 			name:        "list_files",
@@ -133,13 +142,19 @@ func (c *Client) Tools() []agent.Tool {
 				`"required":["repo","number"],"additionalProperties":false}`),
 			run: c.getPullRequest,
 		},
+	}
+}
+
+// WriteTools returns the tools that open pull requests and add commits to the bot's own pull requests.
+func (c *Client) WriteTools() []agent.Tool {
+	return []agent.Tool{
 		tool{
 			name: "open_pull_request",
 			description: "Open a pull request in a Stoganet repository. It creates a new branch named " + branchPrefix + "<branch> from the default branch, " +
 				"commits the given files there as one commit, and opens a pull request into the default branch for a person to review and merge. " +
 				"Each file is given whole, as its full new content; read the current file first and change only what the fix needs. " +
 				"It cannot delete files, push to an existing branch, or change files under .github/workflows. " +
-				"Only call it when the person asked for this change.",
+				"Only call it when the person asked for this change. After opening it, reply with its link. " + writeRules,
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"repo":{"type":"string","description":"Repository name, for example stoga-bot"},` +
 				`"branch":{"type":"string","description":"Short new branch name: lowercase letters, digits and hyphens, for example fix-typing-timeout"},` +
@@ -157,7 +172,7 @@ func (c *Client) Tools() []agent.Tool {
 			description: "Add one commit to an open pull request from a " + branchPrefix + " branch, such as one opened with open_pull_request, " +
 				"for example to fix what a review or CI found. Each file is given whole, as its full new content; read it from the pull request's branch first. " +
 				"It cannot change other pull requests, rewrite earlier commits, delete files, or change files under .github/workflows. " +
-				"Only call it when the person asked for this change.",
+				"Only call it when the person asked for this change. Use it instead of opening another pull request. " + writeRules,
 			schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"repo":{"type":"string","description":"Repository name, for example stoga-bot"},` +
 				`"number":{"type":"integer","minimum":1,"description":"Pull request number, for example 25"},` +
