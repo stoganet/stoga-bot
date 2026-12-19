@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -116,6 +117,11 @@ func checkGitHub(environ map[string]string, cfg Config) error {
 	}
 	if !validRooms(cfg.GitHubWriteRooms) {
 		return errors.New("GITHUB_WRITE_ROOMS must be a comma-separated list of room IDs such as !dev:example.org")
+	}
+	for _, r := range cfg.GitHubWriteRooms {
+		if !slices.Contains(cfg.GitHubReadRooms, r) {
+			return errors.New("every room in GITHUB_WRITE_ROOMS must also be in GITHUB_READ_ROOMS")
+		}
 	}
 	return nil
 }

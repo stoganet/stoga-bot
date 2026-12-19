@@ -196,7 +196,8 @@ func TestLoadGitHubRooms(t *testing.T) {
 		{name: "room ID without sigil", env: with("GITHUB_READ_ROOMS", "dev:example.org"), wantErr: "GITHUB_READ_ROOMS"},
 		{name: "room alias", env: with("GITHUB_WRITE_ROOMS", "#dev:example.org"), wantErr: "GITHUB_WRITE_ROOMS"},
 		{name: "room ID with space", env: with("GITHUB_READ_ROOMS", "!dev:example.org, !family:example.org"), wantErr: "GITHUB_READ_ROOMS"},
-		{name: "empty entry", env: with("GITHUB_WRITE_ROOMS", "!dev:example.org,"), wantErr: "GITHUB_WRITE_ROOMS"},
+		{name: "empty entry", env: with("GITHUB_READ_ROOMS", "!dev:example.org", "GITHUB_WRITE_ROOMS", "!dev:example.org,"), wantErr: "GITHUB_WRITE_ROOMS"},
+		{name: "write room without read", env: with("GITHUB_READ_ROOMS", "!family:example.org", "GITHUB_WRITE_ROOMS", "!dev:example.org"), wantErr: "GITHUB_READ_ROOMS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
