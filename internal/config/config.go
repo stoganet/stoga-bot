@@ -113,10 +113,10 @@ func checkGitHub(environ map[string]string, cfg Config) error {
 		}
 	}
 	if !validRooms(cfg.GitHubReadRooms) {
-		return errors.New("GITHUB_READ_ROOMS must be a comma-separated list of room IDs such as !dev:example.org")
+		return errors.New("GITHUB_READ_ROOMS must be a comma-separated list of different room IDs such as !dev:example.org")
 	}
 	if !validRooms(cfg.GitHubWriteRooms) {
-		return errors.New("GITHUB_WRITE_ROOMS must be a comma-separated list of room IDs such as !dev:example.org")
+		return errors.New("GITHUB_WRITE_ROOMS must be a comma-separated list of different room IDs such as !dev:example.org")
 	}
 	for _, r := range cfg.GitHubWriteRooms {
 		if !slices.Contains(cfg.GitHubReadRooms, r) {
@@ -127,10 +127,12 @@ func checkGitHub(environ map[string]string, cfg Config) error {
 }
 
 func validRooms(rooms []id.RoomID) bool {
+	seen := make(map[id.RoomID]bool, len(rooms))
 	for _, r := range rooms {
-		if !roomID.MatchString(string(r)) {
+		if !roomID.MatchString(string(r)) || seen[r] {
 			return false
 		}
+		seen[r] = true
 	}
 	return true
 }
