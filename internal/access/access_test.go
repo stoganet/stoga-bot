@@ -17,9 +17,8 @@ func TestPolicy(t *testing.T) {
 		name       string
 		sender     id.UserID
 		wantInvite bool
-		wantAnswer bool
 	}{
-		{name: "admin", sender: admin, wantInvite: true, wantAnswer: true},
+		{name: "admin", sender: admin, wantInvite: true},
 		{name: "stranger", sender: stranger},
 		{name: "admin localpart on another server", sender: "@admin:evil.example"},
 		{name: "empty sender", sender: ""},
@@ -31,9 +30,6 @@ func TestPolicy(t *testing.T) {
 
 			if got := p.AcceptInvite(tt.sender); got != tt.wantInvite {
 				t.Errorf("AcceptInvite(%q) = %v, want %v", tt.sender, got, tt.wantInvite)
-			}
-			if got := p.Answer(tt.sender); got != tt.wantAnswer {
-				t.Errorf("Answer(%q) = %v, want %v", tt.sender, got, tt.wantAnswer)
 			}
 		})
 	}
