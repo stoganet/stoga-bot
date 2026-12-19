@@ -2,8 +2,11 @@ package config
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
+
+	"maunium.net/go/mautrix/id"
 )
 
 const (
@@ -152,6 +155,8 @@ func TestLoadWithoutGitHub(t *testing.T) {
 	}{
 		{name: "no GitHub settings", env: withoutGitHub()},
 		{name: "trusted bots without the App", env: withoutGitHub("GITHUB_TRUSTED_BOTS", "coderabbitai[bot]"), wantErr: "GITHUB_TRUSTED_BOTS"},
+		{name: "read rooms without the App", env: withoutGitHub("GITHUB_READ_ROOMS", "!dev:example.org"), wantErr: "GITHUB_READ_ROOMS"},
+		{name: "write rooms without the App", env: withoutGitHub("GITHUB_WRITE_ROOMS", "!dev:example.org"), wantErr: "GITHUB_WRITE_ROOMS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,6 +175,46 @@ func TestLoadWithoutGitHub(t *testing.T) {
 			}
 			if got.GitHub() {
 				t.Error("GitHub() = true, want false without GitHub settings")
+			}
+		})
+	}
+}
+
+func TestLoadGitHubRooms(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		env       map[string]string
+		wantRead  []id.RoomID
+		wantWrite []id.RoomID
+		wantErr   string
+	}{
+		{name: "unset", env: validEnv},
+		{name: "read and write rooms", env: with("GITHUB_READ_ROOMS", "!dev:example.org,!family:example.org", "GITHUB_WRITE_ROOMS", "!dev:example.org"),
+			wantRead: []id.RoomID{"!dev:example.org", "!family:example.org"}, wantWrite: []id.RoomID{"!dev:example.org"}},
+		{name: "room ID without server", env: with("GITHUB_READ_ROOMS", "!AbC-12_x"), wantRead: []id.RoomID{"!AbC-12_x"}},
+		{name: "room ID without sigil", env: with("GITHUB_READ_ROOMS", "dev:example.org"), wantErr: "GITHUB_READ_ROOMS"},
+		{name: "room alias", env: with("GITHUB_WRITE_ROOMS", "#dev:example.org"), wantErr: "GITHUB_WRITE_ROOMS"},
+		{name: "room ID with space", env: with("GITHUB_READ_ROOMS", "!dev:example.org, !family:example.org"), wantErr: "GITHUB_READ_ROOMS"},
+		{name: "empty entry", env: with("GITHUB_WRITE_ROOMS", "!dev:example.org,"), wantErr: "GITHUB_WRITE_ROOMS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Load(tt.env)
+
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("Load() error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if !slices.Equal(got.GitHubReadRooms, tt.wantRead) || !slices.Equal(got.GitHubWriteRooms, tt.wantWrite) {
+				t.Errorf("rooms = %v, %v, want %v, %v", got.GitHubReadRooms, got.GitHubWriteRooms, tt.wantRead, tt.wantWrite)
 			}
 		})
 	}

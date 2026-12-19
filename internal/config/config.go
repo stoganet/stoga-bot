@@ -13,18 +13,20 @@ import (
 )
 
 type Config struct {
-	HomeserverURL      string    `env:"MATRIX_HOMESERVER_URL,required,notEmpty"`
-	UserID             id.UserID `env:"MATRIX_USER_ID,required,notEmpty"`
-	Password           string    `env:"MATRIX_PASSWORD,required,notEmpty"`
-	AdminUserID        id.UserID `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
-	PickleKey          string    `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
-	RecoveryPassphrase string    `env:"MATRIX_RECOVERY_PASSPHRASE,required,notEmpty"`
-	AnthropicAPIKey    string    `env:"ANTHROPIC_API_KEY,required,notEmpty"`
-	GitHubAppID        AppID     `env:"GITHUB_APP_ID"`
-	GitHubAppKey       string    `env:"GITHUB_APP_PRIVATE_KEY"`
-	GitHubOwner        string    `env:"GITHUB_OWNER"`
-	GitHubTrustedBots  []string  `env:"GITHUB_TRUSTED_BOTS"`
-	DataDir            string    `env:"DATA_DIR" envDefault:"/data"`
+	HomeserverURL      string      `env:"MATRIX_HOMESERVER_URL,required,notEmpty"`
+	UserID             id.UserID   `env:"MATRIX_USER_ID,required,notEmpty"`
+	Password           string      `env:"MATRIX_PASSWORD,required,notEmpty"`
+	AdminUserID        id.UserID   `env:"MATRIX_ADMIN_USER_ID,required,notEmpty"`
+	PickleKey          string      `env:"MATRIX_PICKLE_KEY,required,notEmpty"`
+	RecoveryPassphrase string      `env:"MATRIX_RECOVERY_PASSPHRASE,required,notEmpty"`
+	AnthropicAPIKey    string      `env:"ANTHROPIC_API_KEY,required,notEmpty"`
+	GitHubAppID        AppID       `env:"GITHUB_APP_ID"`
+	GitHubAppKey       string      `env:"GITHUB_APP_PRIVATE_KEY"`
+	GitHubOwner        string      `env:"GITHUB_OWNER"`
+	GitHubTrustedBots  []string    `env:"GITHUB_TRUSTED_BOTS"`
+	GitHubReadRooms    []id.RoomID `env:"GITHUB_READ_ROOMS"`
+	GitHubWriteRooms   []id.RoomID `env:"GITHUB_WRITE_ROOMS"`
+	DataDir            string      `env:"DATA_DIR" envDefault:"/data"`
 }
 
 // GitHub reports whether the GitHub tools are configured. Load makes sure they are configured fully or not at all.
@@ -46,6 +48,8 @@ func (a *AppID) UnmarshalText(text []byte) error {
 var (
 	gitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$`)
 	gitHubBot   = regexp.MustCompile(`^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}\[bot\]$`)
+	// Newer room versions have no server part in the room ID, so only the sigil and the characters are checked.
+	roomID = regexp.MustCompile(`^![A-Za-z0-9._~:-]+$`)
 )
 
 var gitHubVars = []string{"GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_OWNER"}
@@ -89,8 +93,10 @@ func checkGitHub(environ map[string]string, cfg Config) error {
 		}
 	}
 	if len(set) == 0 {
-		if environ["GITHUB_TRUSTED_BOTS"] != "" {
-			return errors.New("GITHUB_TRUSTED_BOTS needs the GitHub App to be configured")
+		for _, v := range []string{"GITHUB_TRUSTED_BOTS", "GITHUB_READ_ROOMS", "GITHUB_WRITE_ROOMS"} {
+			if environ[v] != "" {
+				return fmt.Errorf("%s needs the GitHub App to be configured", v)
+			}
 		}
 		return nil
 	}
@@ -105,7 +111,22 @@ func checkGitHub(environ map[string]string, cfg Config) error {
 			return errors.New("GITHUB_TRUSTED_BOTS must be a comma-separated list of bot logins such as coderabbitai[bot]")
 		}
 	}
+	if !validRooms(cfg.GitHubReadRooms) {
+		return errors.New("GITHUB_READ_ROOMS must be a comma-separated list of room IDs such as !dev:example.org")
+	}
+	if !validRooms(cfg.GitHubWriteRooms) {
+		return errors.New("GITHUB_WRITE_ROOMS must be a comma-separated list of room IDs such as !dev:example.org")
+	}
 	return nil
+}
+
+func validRooms(rooms []id.RoomID) bool {
+	for _, r := range rooms {
+		if !roomID.MatchString(string(r)) {
+			return false
+		}
+	}
+	return true
 }
 
 func validHomeserverURL(raw string) bool {
