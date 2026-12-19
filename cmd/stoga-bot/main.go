@@ -68,7 +68,7 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 		if err != nil {
 			return fmt.Errorf("github: %w", err)
 		}
-		tools = gitHub.Tools()
+		tools = append(gitHub.ReadTools(), gitHub.WriteTools()...)
 	}
 
 	log := zerolog.New(stderr).Level(zerolog.InfoLevel).With().Timestamp().Logger()

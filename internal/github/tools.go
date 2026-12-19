@@ -82,7 +82,8 @@ type searchOutput struct {
 //go:embed write.md
 var writeRules string
 
-func (c *Client) Tools() []agent.Tool {
+// ReadTools returns the tools that read Stoganet's public repositories and their pull requests.
+func (c *Client) ReadTools() []agent.Tool {
 	return []agent.Tool{
 		tool{
 			name: "list_repos",
@@ -141,6 +142,12 @@ func (c *Client) Tools() []agent.Tool {
 				`"required":["repo","number"],"additionalProperties":false}`),
 			run: c.getPullRequest,
 		},
+	}
+}
+
+// WriteTools returns the tools that open pull requests and add commits to the bot's own pull requests.
+func (c *Client) WriteTools() []agent.Tool {
+	return []agent.Tool{
 		tool{
 			name: "open_pull_request",
 			description: "Open a pull request in a Stoganet repository. It creates a new branch named " + branchPrefix + "<branch> from the default branch, " +
