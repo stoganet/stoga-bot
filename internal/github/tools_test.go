@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -215,6 +216,18 @@ func TestToolSchemas(t *testing.T) {
 		}
 		if tl.Description() == "" {
 			t.Errorf("%s has no description", tl.Name())
+		}
+	}
+}
+
+func TestOnlyWriteToolsCarryWriteRules(t *testing.T) {
+	t.Parallel()
+	c, _ := newTestClient(t)
+	writes := []string{"open_pull_request", "update_pull_request"}
+	for _, tl := range c.Tools() {
+		want := slices.Contains(writes, tl.Name())
+		if got := strings.Contains(tl.Description(), writeRules); got != want {
+			t.Errorf("%s carries the write rules = %v, want %v", tl.Name(), got, want)
 		}
 	}
 }
