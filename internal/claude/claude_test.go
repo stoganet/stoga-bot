@@ -290,12 +290,16 @@ type fakeTool struct {
 	input []string
 }
 
-func (f *fakeTool) Name() string        { return "read_file" }
-func (f *fakeTool) Description() string { return "Read a file." }
-func (f *fakeTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)
+func (f *fakeTool) tool() agent.Tool {
+	return agent.Tool{
+		Name:        "read_file",
+		Description: "Read a file.",
+		Schema:      json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		Run:         f.run,
+	}
 }
-func (f *fakeTool) Run(_ context.Context, input json.RawMessage) (string, error) {
+
+func (f *fakeTool) run(_ context.Context, input json.RawMessage) (string, error) {
 	f.mu.Lock()
 	f.input = append(f.input, string(input))
 	f.mu.Unlock()
@@ -317,7 +321,7 @@ func TestCompleteRunsTools(t *testing.T) {
 			t.Parallel()
 			c, requests := newSequenceServer(t, reply("tool_use", toolCall), reply("end_turn", `[{"type":"text","text":"done"}]`))
 
-			got, err := c.Complete(t.Context(), nil, []agent.Tool{tt.tool})
+			got, err := c.Complete(t.Context(), nil, []agent.Tool{tt.tool.tool()})
 			if err != nil {
 				t.Fatalf("Complete() error = %v", err)
 			}
@@ -357,7 +361,7 @@ func TestCompleteStopsAfterMaxRounds(t *testing.T) {
 	t.Parallel()
 	c, requests := newSequenceServer(t, reply("tool_use", toolCall))
 
-	got, err := c.Complete(t.Context(), nil, []agent.Tool{&fakeTool{out: "x"}})
+	got, err := c.Complete(t.Context(), nil, []agent.Tool{(&fakeTool{out: "x"}).tool()})
 
 	if !errors.Is(err, agent.ErrTooManyRounds) || len(got.Entries) != 0 {
 		t.Errorf("Complete() = %+v, %v; want %v and no entries", got, err, agent.ErrTooManyRounds)
@@ -371,7 +375,9 @@ func TestCompleteRejectsInvalidToolSchema(t *testing.T) {
 	t.Parallel()
 	c, requests := newSequenceServer(t, reply("end_turn", `[{"type":"text","text":"x"}]`))
 
-	_, err := c.Complete(t.Context(), nil, []agent.Tool{&badSchemaTool{}})
+	bad := (&fakeTool{}).tool()
+	bad.Schema = json.RawMessage(`not json`)
+	_, err := c.Complete(t.Context(), nil, []agent.Tool{bad})
 
 	if err == nil {
 		t.Fatal("Complete() error = nil, want an error")
@@ -381,15 +387,11 @@ func TestCompleteRejectsInvalidToolSchema(t *testing.T) {
 	}
 }
 
-type badSchemaTool struct{ fakeTool }
-
-func (*badSchemaTool) Schema() json.RawMessage { return json.RawMessage(`not json`) }
-
 func TestCompleteSendsPlaceholderForEmptyToolOutput(t *testing.T) {
 	t.Parallel()
 	c, requests := newSequenceServer(t, reply("tool_use", toolCall), reply("end_turn", `[{"type":"text","text":"done"}]`))
 
-	if _, err := c.Complete(t.Context(), nil, []agent.Tool{&fakeTool{}}); err != nil {
+	if _, err := c.Complete(t.Context(), nil, []agent.Tool{(&fakeTool{}).tool()}); err != nil {
 		t.Fatalf("Complete() error = %v", err)
 	}
 

@@ -64,11 +64,11 @@ type Model interface {
 
 // Tool is an action the model may call. Run may be called concurrently, and its error goes to the model,
 // so it must not contain secrets.
-type Tool interface {
-	Name() string
-	Description() string
-	Schema() json.RawMessage
-	Run(ctx context.Context, input json.RawMessage) (string, error)
+type Tool struct {
+	Name        string
+	Description string
+	Schema      json.RawMessage
+	Run         func(ctx context.Context, input json.RawMessage) (string, error)
 }
 
 // Send posts text into the thread, not as a reply to one event.
@@ -94,7 +94,7 @@ func New(model Model, store Store, timeout time.Duration, roomTools map[string][
 	for room, list := range roomTools {
 		capped := make([]Tool, len(list))
 		for i, t := range list {
-			capped[i] = cappedTool{t}
+			capped[i] = capTool(t)
 		}
 		tools[room] = capped
 	}
@@ -161,23 +161,24 @@ func (a *Agent) turn(ctx context.Context, t Thread, send Send) error {
 	return nil
 }
 
-type cappedTool struct {
-	Tool
-}
-
-func (t cappedTool) Run(ctx context.Context, input json.RawMessage) (string, error) {
-	start := time.Now()
-	out, err := t.Tool.Run(ctx, input)
-	out = capOutput(out)
-	ev := zerolog.Ctx(ctx).Info()
-	if err != nil {
-		if msg := err.Error(); len(msg) > maxToolOutput {
-			err = errors.New(capOutput(msg))
+// capTool caps the tool's output and error, and logs each run.
+func capTool(t Tool) Tool {
+	run := t.Run
+	t.Run = func(ctx context.Context, input json.RawMessage) (string, error) {
+		start := time.Now()
+		out, err := run(ctx, input)
+		out = capOutput(out)
+		ev := zerolog.Ctx(ctx).Info()
+		if err != nil {
+			if msg := err.Error(); len(msg) > maxToolOutput {
+				err = errors.New(capOutput(msg))
+			}
+			ev = zerolog.Ctx(ctx).Warn().Err(err)
 		}
-		ev = zerolog.Ctx(ctx).Warn().Err(err)
+		ev.Str("tool", t.Name).Int("output_bytes", len(out)).Dur("duration", time.Since(start)).Msg("tool ran")
+		return out, err
 	}
-	ev.Str("tool", t.Name()).Int("output_bytes", len(out)).Dur("duration", time.Since(start)).Msg("tool ran")
-	return out, err
+	return t
 }
 
 func capOutput(s string) string {

@@ -138,22 +138,24 @@ func (c *Client) Complete(ctx context.Context, entries []agent.Entry, tools []ag
 }
 
 type betaTool struct {
-	agent.Tool
+	tool   agent.Tool
 	schema anthropic.BetaToolInputSchemaParam
 }
 
 func newBetaTool(t agent.Tool) (betaTool, error) {
 	var schema anthropic.BetaToolInputSchemaParam
-	if err := json.Unmarshal(t.Schema(), &schema); err != nil {
-		return betaTool{}, fmt.Errorf("tool %s schema: %w", t.Name(), err)
+	if err := json.Unmarshal(t.Schema, &schema); err != nil {
+		return betaTool{}, fmt.Errorf("tool %s schema: %w", t.Name, err)
 	}
-	return betaTool{Tool: t, schema: schema}, nil
+	return betaTool{tool: t, schema: schema}, nil
 }
 
+func (t betaTool) Name() string                                    { return t.tool.Name }
+func (t betaTool) Description() string                             { return t.tool.Description }
 func (t betaTool) InputSchema() anthropic.BetaToolInputSchemaParam { return t.schema }
 
 func (t betaTool) Execute(ctx context.Context, input json.RawMessage) ([]anthropic.BetaToolResultBlockParamContentUnion, error) {
-	out, err := t.Run(ctx, input)
+	out, err := t.tool.Run(ctx, input)
 	if err != nil {
 		return nil, err
 	}

@@ -187,12 +187,12 @@ func newTestClient(t *testing.T) (*Client, *fakeGitHub) {
 func toolByName(t *testing.T, c *Client, name string) agent.Tool {
 	t.Helper()
 	for _, tl := range allTools(c) {
-		if tl.Name() == name {
+		if tl.Name == name {
 			return tl
 		}
 	}
 	t.Fatalf("no tool %s", name)
-	return nil
+	return agent.Tool{}
 }
 
 func TestToolSchemas(t *testing.T) {
@@ -204,18 +204,18 @@ func TestToolSchemas(t *testing.T) {
 			Properties map[string]json.RawMessage `json:"properties"`
 			Required   []string                   `json:"required"`
 		}
-		if err := json.Unmarshal(tl.Schema(), &schema); err != nil {
-			t.Errorf("%s schema: %v", tl.Name(), err)
+		if err := json.Unmarshal(tl.Schema, &schema); err != nil {
+			t.Errorf("%s schema: %v", tl.Name, err)
 			continue
 		}
 		if schema.Type != "object" {
-			t.Errorf("%s schema = %s, want an object", tl.Name(), tl.Schema())
+			t.Errorf("%s schema = %s, want an object", tl.Name, tl.Schema)
 		}
-		if tl.Name() != "list_repos" && (schema.Properties["repo"] == nil || len(schema.Required) == 0 || schema.Required[0] != "repo") {
-			t.Errorf("%s schema = %s, want an object that requires repo", tl.Name(), tl.Schema())
+		if tl.Name != "list_repos" && (schema.Properties["repo"] == nil || len(schema.Required) == 0 || schema.Required[0] != "repo") {
+			t.Errorf("%s schema = %s, want an object that requires repo", tl.Name, tl.Schema)
 		}
-		if tl.Description() == "" {
-			t.Errorf("%s has no description", tl.Name())
+		if tl.Description == "" {
+			t.Errorf("%s has no description", tl.Name)
 		}
 	}
 }
@@ -227,7 +227,7 @@ func allTools(c *Client) []agent.Tool {
 func toolNames(tools []agent.Tool) []string {
 	names := make([]string, len(tools))
 	for i, tl := range tools {
-		names[i] = tl.Name()
+		names[i] = tl.Name
 	}
 	return names
 }
@@ -249,13 +249,13 @@ func TestOnlyWriteToolsCarryWriteRules(t *testing.T) {
 	t.Parallel()
 	c, _ := newTestClient(t)
 	for _, tl := range c.ReadTools() {
-		if strings.Contains(tl.Description(), writeRules) {
-			t.Errorf("read tool %s carries the write rules", tl.Name())
+		if strings.Contains(tl.Description, writeRules) {
+			t.Errorf("read tool %s carries the write rules", tl.Name)
 		}
 	}
 	for _, tl := range c.WriteTools() {
-		if !strings.Contains(tl.Description(), writeRules) {
-			t.Errorf("write tool %s lacks the write rules", tl.Name())
+		if !strings.Contains(tl.Description, writeRules) {
+			t.Errorf("write tool %s lacks the write rules", tl.Name)
 		}
 	}
 }
@@ -420,14 +420,14 @@ func TestToolsHideToken(t *testing.T) {
 			`"files":[{"path":"a.go","content":"package a\n"}]}`,
 	}
 	for _, tl := range allTools(c) {
-		out, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()]))
+		out, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name]))
 		// Only a request sent with the installation token reaches the handler and gets the 500.
 		if err == nil || !strings.Contains(err.Error(), "GitHub answered 500") {
-			t.Fatalf("%s Run() error = %v, want the server's 500", tl.Name(), err)
+			t.Fatalf("%s Run() error = %v, want the server's 500", tl.Name, err)
 		}
 		for _, secret := range []string{ghToken, "PRIVATE KEY", "Bearer "} {
 			if strings.Contains(out, secret) || strings.Contains(err.Error(), secret) {
-				t.Errorf("%s output or error contains %q: %q, %v", tl.Name(), secret, out, err)
+				t.Errorf("%s output or error contains %q: %q, %v", tl.Name, secret, out, err)
 			}
 		}
 	}
@@ -557,14 +557,14 @@ func TestToolsRejectUnknownFields(t *testing.T) {
 			`"files":[{"path":"a.go","content":"x"}],"base":"main"}`,
 	}
 	for _, tl := range allTools(c) {
-		if _, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name()])); err == nil {
-			t.Errorf("%s Run() with an unknown field error = nil, want an error", tl.Name())
+		if _, err := tl.Run(t.Context(), json.RawMessage(inputs[tl.Name])); err == nil {
+			t.Errorf("%s Run() with an unknown field error = nil, want an error", tl.Name)
 		}
 		var schema struct {
 			AdditionalProperties *bool `json:"additionalProperties"`
 		}
-		if err := json.Unmarshal(tl.Schema(), &schema); err != nil || schema.AdditionalProperties == nil || *schema.AdditionalProperties {
-			t.Errorf("%s schema = %s, want additionalProperties false", tl.Name(), tl.Schema())
+		if err := json.Unmarshal(tl.Schema, &schema); err != nil || schema.AdditionalProperties == nil || *schema.AdditionalProperties {
+			t.Errorf("%s schema = %s, want additionalProperties false", tl.Name, tl.Schema)
 		}
 	}
 	if len(f.requests) != 0 {
