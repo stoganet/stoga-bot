@@ -261,6 +261,38 @@ func TestSearchHidesPassword(t *testing.T) {
 	}
 }
 
+func TestSearchRedactsPassword(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		input  string
+		bodies map[string]string
+	}{
+		{
+			name:   "in a line",
+			input:  `{}`,
+			bodies: map[string]string{"/select/logsql/query": `{"host":"srv-` + testPassword + `","_msg":"login with ` + testPassword + ` failed"}`},
+		},
+		{
+			name:   "in a known name",
+			input:  `{"services":["nope"]}`,
+			bodies: map[string]string{"/select/logsql/field_values": `{"values":[{"value":"` + testPassword + `","hits":1}]}`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := fakeServer(t, http.StatusOK, tt.bodies)
+
+			out, err := searchTool(t, c).Run(t.Context(), json.RawMessage(tt.input))
+
+			if err != nil || strings.Contains(out, testPassword) || !strings.Contains(out, "[redacted]") {
+				t.Errorf("Run() = %s, %v; want the password redacted", out, err)
+			}
+		})
+	}
+}
+
 func TestSearchIsAudited(t *testing.T) {
 	t.Parallel()
 	c, _ := fakeServer(t, http.StatusOK, map[string]string{"/select/logsql/query": `{"host":"srv-a","_msg":"user secret-line"}`})

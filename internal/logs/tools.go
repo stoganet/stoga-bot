@@ -110,12 +110,16 @@ func (c *Client) search(ctx context.Context, input json.RawMessage, now time.Tim
 
 	out := searchOutput{Lines: make([]lineOutput, len(entries)), Truncated: truncated}
 	for i, e := range entries {
-		out.Lines[i] = lineOutput{Time: localTime(e.Time, loc), Host: e.Host, Service: e.Service, Unit: e.Unit, Level: e.Level, Msg: cut(e.Msg)}
+		out.Lines[i] = lineOutput{
+			Time: localTime(e.Time, loc), Host: c.redact(e.Host), Service: c.redact(e.Service), Unit: c.redact(e.Unit),
+			Level: c.redact(e.Level), Msg: cut(c.redact(e.Msg)),
+		}
 	}
 	if len(entries) == 0 {
 		if out.Note, err = c.unknownNames(ctx, q); err != nil {
 			return "", err
 		}
+		out.Note = c.redact(out.Note)
 	}
 	return agent.EncodeOutput(out)
 }
@@ -238,6 +242,14 @@ func (c *Client) unknownNames(ctx context.Context, q query) (string, error) {
 		}
 	}
 	return strings.Join(notes, ". "), nil
+}
+
+// redact hides the log server's own password, which must never reach the model even if a log line holds it.
+func (c *Client) redact(s string) string {
+	if c.password == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.password, "[redacted]")
 }
 
 // localTime shows a log time in loc, or as given when it does not parse.
