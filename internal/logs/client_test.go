@@ -30,6 +30,10 @@ func fakeServer(t *testing.T, status int, bodies map[string]string) (*Client, *[
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if status == http.StatusFound {
+			http.Redirect(w, r, "http://"+r.Host+"/elsewhere", http.StatusFound)
+			return
+		}
 		if status != http.StatusOK {
 			w.WriteHeader(status)
 			_, _ = io.WriteString(w, "error body with "+testPassword) // The client must not pass it on.
@@ -42,6 +46,7 @@ func fakeServer(t *testing.T, status int, bodies map[string]string) (*Client, *[
 	if err != nil {
 		t.Fatal(err)
 	}
+	httpClient.CheckRedirect = c.http.CheckRedirect
 	c.http = httpClient
 	return c, &got
 }
@@ -118,6 +123,17 @@ func TestClientErrorsHideSecrets(t *testing.T) {
 				t.Errorf("error %q passes on the reply or the password", err)
 			}
 		})
+	}
+}
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	c, reqs := fakeServer(t, http.StatusFound, nil)
+
+	_, err := c.query(t.Context(), query{start: testStart, end: testEnd, limit: 1})
+
+	if err == nil || !strings.Contains(err.Error(), "log server answered 302") || len(*reqs) != 1 {
+		t.Errorf("query() error = %v after %d requests; want the 302 and no second request", err, len(*reqs))
 	}
 }
 

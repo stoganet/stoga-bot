@@ -42,7 +42,9 @@ func New(baseURL, user, password string) (*Client, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return nil, errors.New("log server URL must be an http or https URL without credentials")
 	}
-	return &Client{base: u, user: user, password: password, http: http.DefaultClient}, nil
+	// A redirect could carry the password onto another host or onto plain http, and VictoriaLogs never redirects.
+	hc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{base: u, user: user, password: password, http: hc}, nil
 }
 
 func (c *Client) query(ctx context.Context, q query) ([]entry, error) {
