@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	gh "github.com/google/go-github/v93/github"
+
+	"github.com/stoganet/stoga-bot/internal/agent"
 )
 
 const (
@@ -135,7 +137,7 @@ func (c *Client) openPullRequest(ctx context.Context, input json.RawMessage) (st
 		c.forgetInstallation(ctx, repo.api, err)
 		return "", fmt.Errorf("the branch was created, but %w", apiError("open the pull request", err))
 	}
-	return encodeOutput(openPullRequestOutput{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Branch: branch})
+	return agent.EncodeOutput(openPullRequestOutput{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Branch: branch})
 }
 
 func (c *Client) updatePullRequest(ctx context.Context, input json.RawMessage) (string, error) {
@@ -210,7 +212,7 @@ func (c *Client) updatePullRequest(ctx context.Context, input json.RawMessage) (
 		c.forgetInstallation(ctx, repo.api, err)
 		return "", apiError("update the branch", err)
 	}
-	return encodeOutput(updatePullRequestOutput{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Commit: commit.GetSHA()})
+	return agent.EncodeOutput(updatePullRequestOutput{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Commit: commit.GetSHA()})
 }
 
 // checkPullRequest validates everything that needs no GitHub call, so a bad request writes nothing.

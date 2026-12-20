@@ -174,7 +174,7 @@ func (c *Client) WriteTools() []agent.Tool {
 }
 
 func (c *Client) listRepos(ctx context.Context, input json.RawMessage) (string, error) {
-	if err := decodeInput(input, &struct{}{}); err != nil {
+	if err := agent.DecodeInput(input, &struct{}{}); err != nil {
 		return "", err
 	}
 	api, err := c.client(ctx)
@@ -203,12 +203,12 @@ func (c *Client) listRepos(ctx context.Context, input json.RawMessage) (string, 
 			}
 			if size += len(b) + 1; size > maxListBytes {
 				out.MoreOnGitHub = true
-				return encodeOutput(out)
+				return agent.EncodeOutput(out)
 			}
 			out.Repositories = append(out.Repositories, repo)
 		}
 		if resp == nil || resp.NextPage == 0 {
-			return encodeOutput(out)
+			return agent.EncodeOutput(out)
 		}
 		opts.Page = resp.NextPage
 	}
@@ -238,7 +238,7 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		if repo.empty {
 			out.Note = "the repository has no commits"
-			return encodeOutput(out)
+			return agent.EncodeOutput(out)
 		}
 		return "", errors.New("repository not found")
 	}
@@ -268,10 +268,10 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 			switch e.GetType() {
 			case "blob":
 				out.Note = dir + " is a file; use read_file"
-				return encodeOutput(out)
+				return agent.EncodeOutput(out)
 			case "commit":
 				out.Note = dir + " is a submodule, another repository"
-				return encodeOutput(out)
+				return agent.EncodeOutput(out)
 			}
 		}
 		if e.GetType() != "blob" || !strings.HasPrefix(e.GetPath(), prefix) {
@@ -284,7 +284,7 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 		if size += len(b) + 1; size > maxListBytes {
 			out.Truncated = true
 			out.Note = "the list was cut short; list a directory or use search_code"
-			return encodeOutput(out)
+			return agent.EncodeOutput(out)
 		}
 		out.Files = append(out.Files, e.GetPath())
 	}
@@ -295,7 +295,7 @@ func (c *Client) listFiles(ctx context.Context, input json.RawMessage) (string, 
 	case len(out.Files) == 0:
 		out.Note = fmt.Sprintf("no files under %q", dir)
 	}
-	return encodeOutput(out)
+	return agent.EncodeOutput(out)
 }
 
 type readFileInput struct {
@@ -419,7 +419,7 @@ func (c *Client) searchCode(ctx context.Context, input json.RawMessage) (string,
 			out.Note = "none of the matches on GitHub's first page were in this repository; narrow the query"
 		}
 	}
-	return encodeOutput(out)
+	return agent.EncodeOutput(out)
 }
 
 // cleanPath returns p without leading and trailing slashes, or an error if it could leave the repository.
@@ -448,30 +448,13 @@ func cleanPath(p string) (string, error) {
 
 // decode reads the model's input and checks the repository name, which every tool but list_repos takes.
 func decode(input json.RawMessage, v interface{ repo() string }) error {
-	if err := decodeInput(input, v); err != nil {
+	if err := agent.DecodeInput(input, v); err != nil {
 		return err
 	}
 	if name := v.repo(); !repoName.MatchString(name) || name == "." || name == ".." {
 		return errors.New("invalid repository name")
 	}
 	return nil
-}
-
-// decodeInput rejects fields the schema does not have, so the model learns they do nothing.
-func decodeInput(input json.RawMessage, v any) error {
-	// The decoder's error can quote the input, so it is not passed on.
-	if err := jsonv2.Unmarshal(input, v, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return errors.New("invalid input: want a JSON object with only the fields of the tool's schema")
-	}
-	return nil
-}
-
-func encodeOutput(v any) (string, error) {
-	b, err := jsonv2.Marshal(v)
-	if err != nil {
-		return "", fmt.Errorf("encode output: %w", err)
-	}
-	return string(b), nil
 }
 
 func (in *listFilesInput) repo() string  { return in.Repo }
