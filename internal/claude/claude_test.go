@@ -210,6 +210,9 @@ func TestSystemPrompt(t *testing.T) {
 	if strings.Contains(got, "pull request") {
 		t.Error("system prompt mentions pull requests")
 	}
+	if !strings.Contains(got, "never use Markdown") {
+		t.Error("system prompt lacks the no-Markdown rule")
+	}
 }
 
 func TestCompleteLogsUsage(t *testing.T) {
