@@ -23,6 +23,7 @@ import (
 	"github.com/stoganet/stoga-bot/internal/database"
 	"github.com/stoganet/stoga-bot/internal/github"
 	"github.com/stoganet/stoga-bot/internal/handler"
+	"github.com/stoganet/stoga-bot/internal/logs"
 	"github.com/stoganet/stoga-bot/internal/matrix"
 	"github.com/stoganet/stoga-bot/internal/sqlstore"
 )
@@ -75,9 +76,18 @@ func run(ctx context.Context, args []string, environ map[string]string, stdout, 
 			roomTools[r.String()] = append(roomTools[r.String()], gitHub.WriteTools()...)
 		}
 	}
+	if cfg.Logs() {
+		logsClient, err := logs.New(cfg.LogsURL, cfg.LogsUser, cfg.LogsPassword)
+		if err != nil {
+			return fmt.Errorf("logs: %w", err)
+		}
+		for _, r := range cfg.LogsRooms {
+			roomTools[r.String()] = append(roomTools[r.String()], logsClient.Tools(time.Now, time.Local)...)
+		}
+	}
 
 	log := zerolog.New(stderr).Level(zerolog.InfoLevel).With().Timestamp().Logger()
-	log.Info().Str("version", version).Stringer("user_id", cfg.UserID).Bool("github", cfg.GitHub()).Msg("starting")
+	log.Info().Str("version", version).Stringer("user_id", cfg.UserID).Bool("github", cfg.GitHub()).Bool("logs", cfg.Logs()).Msg("starting")
 	defer log.Info().Msg("shutting down")
 
 	db, err := database.Open(ctx, filepath.Join(cfg.DataDir, "stoga-bot.db"))

@@ -15,6 +15,7 @@ const (
 	sentinelRecovery  = "SENTINEL-recovery-passphrase"
 	sentinelAPIKey    = "SENTINEL-api-key"
 	sentinelGitHubKey = "SENTINEL-github-key"
+	sentinelLogsPass  = "SENTINEL-logs-password"
 )
 
 var validEnv = map[string]string{
@@ -95,7 +96,7 @@ func TestLoad(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
 				}
-				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery, sentinelAPIKey, sentinelGitHubKey} {
+				for _, secret := range []string{sentinelPassword, sentinelPickleKey, sentinelRecovery, sentinelAPIKey, sentinelGitHubKey, sentinelLogsPass} {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("Load() error leaks %q", secret)
 					}
@@ -218,6 +219,55 @@ func TestLoadGitHubRooms(t *testing.T) {
 			}
 			if !slices.Equal(got.GitHubReadRooms, tt.wantRead) || !slices.Equal(got.GitHubWriteRooms, tt.wantWrite) {
 				t.Errorf("rooms = %v, %v, want %v, %v", got.GitHubReadRooms, got.GitHubWriteRooms, tt.wantRead, tt.wantWrite)
+			}
+		})
+	}
+}
+
+func TestLoadLogs(t *testing.T) {
+	t.Parallel()
+	logs := []string{"LOGS_URL", "http://logs.example.org:9428", "LOGS_USER", "stoga-bot", "LOGS_PASSWORD", sentinelLogsPass}
+	tests := []struct {
+		name      string
+		env       map[string]string
+		wantLogs  bool
+		wantRooms []id.RoomID
+		wantErr   string
+	}{
+		{name: "unset", env: validEnv},
+		{name: "set", env: with(logs...), wantLogs: true},
+		{name: "set with rooms", env: with(append(logs, "LOGS_ROOMS", "!ops:example.org")...), wantLogs: true, wantRooms: []id.RoomID{"!ops:example.org"}},
+		{name: "https URL with path", env: with(append(logs, "LOGS_URL", "https://example.org/logs")...), wantLogs: true},
+		{name: "without GitHub", env: withoutGitHub(logs...), wantLogs: true},
+		{name: "URL only", env: with("LOGS_URL", "http://logs.example.org:9428"), wantErr: "LOGS_USER and LOGS_PASSWORD"},
+		{name: "password only", env: with("LOGS_PASSWORD", sentinelLogsPass), wantErr: "LOGS_URL and LOGS_USER"},
+		{name: "rooms without the login", env: with("LOGS_ROOMS", "!ops:example.org"), wantErr: "LOGS_ROOMS"},
+		{name: "URL without scheme", env: with(append(logs, "LOGS_URL", "logs.example.org:9428")...), wantErr: "LOGS_URL"},
+		{name: "URL with credentials", env: with(append(logs, "LOGS_URL", "http://u:"+sentinelLogsPass+"@logs.example.org")...), wantErr: "LOGS_URL"},
+		{name: "URL with query", env: with(append(logs, "LOGS_URL", "http://logs.example.org/?x=1")...), wantErr: "LOGS_URL"},
+		{name: "room alias", env: with(append(logs, "LOGS_ROOMS", "#ops:example.org")...), wantErr: "LOGS_ROOMS"},
+		{name: "room listed twice", env: with(append(logs, "LOGS_ROOMS", "!ops:example.org,!ops:example.org")...), wantErr: "LOGS_ROOMS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Load(tt.env)
+
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("Load() error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				if err != nil && strings.Contains(err.Error(), sentinelLogsPass) {
+					t.Errorf("Load() error %q contains the password", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if got.Logs() != tt.wantLogs || !slices.Equal(got.LogsRooms, tt.wantRooms) {
+				t.Errorf("Logs() = %v, rooms = %v; want %v, %v", got.Logs(), got.LogsRooms, tt.wantLogs, tt.wantRooms)
 			}
 		})
 	}
