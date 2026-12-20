@@ -33,7 +33,7 @@ All configuration comes from environment variables. Nothing secret is stored in 
 | `GITHUB_TRUSTED_BOTS` | Optional. Comma-separated logins of other bots whose pull requests and reviews the bot may read, such as `coderabbitai[bot]` |
 | `GITHUB_READ_ROOMS` | Optional. Comma-separated room IDs where the bot may read code and pull requests |
 | `GITHUB_WRITE_ROOMS` | Optional. Comma-separated room IDs where the bot may also open and update pull requests; each must also be in `GITHUB_READ_ROOMS` |
-| `LOGS_URL` | Optional. VictoriaLogs URL the bot searches logs at, such as `http://logs.example.org:9428`, usually vmauth in front of it |
+| `LOGS_URL` | Optional. VictoriaLogs URL the bot searches logs at, such as `https://logs.example.org`, usually vmauth in front of it |
 | `LOGS_USER` | Optional. Login for `LOGS_URL`; give it access to `/select/` only |
 | `LOGS_PASSWORD` | Optional. That login's password |
 | `LOGS_ROOMS` | Optional. Comma-separated room IDs where the bot may search the logs |
@@ -41,7 +41,7 @@ All configuration comes from environment variables. Nothing secret is stored in 
 
 `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and `GITHUB_OWNER` are set together or all left out. Without them, the bot runs without its code tools.
 
-`LOGS_URL`, `LOGS_USER` and `LOGS_PASSWORD` are set together or all left out. Logs can hold user names, IP addresses and what people watched, so list only the rooms of the people who run the servers in `LOGS_ROOMS`. The search tool expects the fields `host`, `service` (container), `unit` (systemd unit) and `level`.
+`LOGS_URL`, `LOGS_USER` and `LOGS_PASSWORD` are set together or all left out. Logs can hold user names, IP addresses and what people watched, so list only the rooms of the people who run the servers in `LOGS_ROOMS`. Removing a room from `LOGS_ROOMS` stops new searches; log lines already in its threads stay in the bot's history, so start new threads there. The password is sent with every request: use `https`, or `http` only over an encrypted network such as WireGuard. The search tool expects the fields `host`, `service` (container), `unit` (systemd unit) and `level`.
 
 The bot joins only rooms the admin invites it to and answers everyone in them. Only the admin should be able to invite people into those rooms, so set the room's invite permission to admins. A room in none of the `GITHUB_*_ROOMS` and `LOGS_ROOMS` lists gets chat only.
 
