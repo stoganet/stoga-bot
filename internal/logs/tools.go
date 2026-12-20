@@ -95,15 +95,20 @@ func (c *Client) search(ctx context.Context, input json.RawMessage, now time.Tim
 	if err != nil {
 		return "", err
 	}
-	entries, err := c.query(ctx, q)
+	// One line over the limit shows whether more lines matched.
+	fetch := q
+	fetch.limit++
+	entries, err := c.query(ctx, fetch)
 	if err != nil {
 		return "", err
 	}
+	truncated := len(entries) > q.limit
+	entries = entries[:min(len(entries), q.limit)]
 	zerolog.Ctx(ctx).Info().Strs("hosts", in.Hosts).Strs("services", in.Services).Strs("units", in.Units).
 		Str("level", in.Level).Str("text", in.Text).Str("exclude", in.Exclude).
 		Time("start", q.start).Time("end", q.end).Int("limit", q.limit).Int("lines", len(entries)).Msg("logs searched")
 
-	out := searchOutput{Lines: make([]lineOutput, len(entries)), Truncated: len(entries) >= q.limit}
+	out := searchOutput{Lines: make([]lineOutput, len(entries)), Truncated: truncated}
 	for i, e := range entries {
 		out.Lines[i] = lineOutput{Time: localTime(e.Time, loc), Host: e.Host, Service: e.Service, Unit: e.Unit, Level: e.Level, Msg: cut(e.Msg)}
 	}

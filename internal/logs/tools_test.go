@@ -70,12 +70,46 @@ func TestSearchOutput(t *testing.T) {
 		{Time: "2026-12-19T13:30:00.123+02:00", Host: "srv-a", Service: "synapse", Msg: strings.Repeat("ä", maxMsgRunes) + cutMarker},
 		{Time: "2026-12-19T13:10:00.000+02:00", Host: "srv-b", Unit: "ssh.service", Level: "error", Msg: "denied"},
 	}
-	if !slices.Equal(got.Lines, want) || !got.Truncated {
-		t.Errorf("output = %+v, want %+v and truncated", got, want)
+	if !slices.Equal(got.Lines, want) || got.Truncated {
+		t.Errorf("output = %+v, want %+v and not truncated", got, want)
 	}
 	q := (*reqs)[0].URL.Query()
-	if q.Get("start") != "2026-12-19T11:00:00Z" || q.Get("end") != "2026-12-19T12:00:00Z" || !strings.Contains(q.Get("query"), "| limit 2 |") {
-		t.Errorf("request = %s, want the last hour and limit 2", (*reqs)[0].URL)
+	if q.Get("start") != "2026-12-19T11:00:00Z" || q.Get("end") != "2026-12-19T12:00:00Z" || !strings.Contains(q.Get("query"), "| limit 3 |") {
+		t.Errorf("request = %s, want the last hour and one line over the limit", (*reqs)[0].URL)
+	}
+}
+
+func TestSearchTruncated(t *testing.T) {
+	t.Parallel()
+	threeLines := `{"_time":"2026-12-19T11:03:00Z","_msg":"c"}
+{"_time":"2026-12-19T11:02:00Z","_msg":"b"}
+{"_time":"2026-12-19T11:01:00Z","_msg":"a"}
+`
+	tests := []struct {
+		name          string
+		input         string
+		wantLines     int
+		wantTruncated bool
+	}{
+		{name: "more lines than the limit", input: `{"limit":2}`, wantLines: 2, wantTruncated: true},
+		{name: "exactly the limit", input: `{"limit":3}`, wantLines: 3},
+		{name: "fewer lines than the limit", input: `{"limit":4}`, wantLines: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := fakeServer(t, http.StatusOK, map[string]string{"/select/logsql/query": threeLines})
+
+			out, err := searchTool(t, c).Run(t.Context(), json.RawMessage(tt.input))
+
+			var got searchOutput
+			if err != nil || json.Unmarshal([]byte(out), &got) != nil {
+				t.Fatalf("Run() = %s, %v", out, err)
+			}
+			if len(got.Lines) != tt.wantLines || got.Truncated != tt.wantTruncated || got.Lines[0].Msg != "c" {
+				t.Errorf("output = %+v, want %d lines from the newest, truncated %v", got, tt.wantLines, tt.wantTruncated)
+			}
+		})
 	}
 }
 
@@ -88,12 +122,12 @@ func TestSearchWindow(t *testing.T) {
 		wantEnd   string
 		wantLimit string
 	}{
-		{name: "defaults", input: `{}`, wantStart: "2026-12-19T11:00:00Z", wantEnd: "2026-12-19T12:00:00Z", wantLimit: "| limit 50 |"},
+		{name: "defaults", input: `{}`, wantStart: "2026-12-19T11:00:00Z", wantEnd: "2026-12-19T12:00:00Z", wantLimit: "| limit 51 |"},
 		{name: "since", input: `{"since":"6h"}`, wantStart: "2026-12-19T06:00:00Z", wantEnd: "2026-12-19T12:00:00Z"},
 		{name: "seven days", input: `{"since":"168h"}`, wantStart: "2026-12-12T12:00:00Z", wantEnd: "2026-12-19T12:00:00Z"},
 		{name: "from only", input: `{"from":"2026-12-19T03:00:00+02:00"}`, wantStart: "2026-12-19T01:00:00Z", wantEnd: "2026-12-19T12:00:00Z"},
 		{name: "from and to", input: `{"from":"2026-12-18T22:00:00Z","to":"2026-12-19T02:00:00Z","limit":200}`,
-			wantStart: "2026-12-18T22:00:00Z", wantEnd: "2026-12-19T02:00:00Z", wantLimit: "| limit 200 |"},
+			wantStart: "2026-12-18T22:00:00Z", wantEnd: "2026-12-19T02:00:00Z", wantLimit: "| limit 201 |"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
