@@ -3,6 +3,7 @@ package logs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -220,6 +221,23 @@ func TestSearchNamesKnownNames(t *testing.T) {
 	}
 	if len(*reqs) != 2 || (*reqs)[1].URL.Query().Get("field") != "service" {
 		t.Errorf("requests = %d, want the search and one field_values call", len(*reqs))
+	}
+}
+
+func TestSearchKnownNamesAtCapAreIncomplete(t *testing.T) {
+	t.Parallel()
+	values := make([]string, maxNames)
+	for i := range values {
+		values[i] = fmt.Sprintf(`{"value":"srv-%03d","hits":1}`, i)
+	}
+	c, _ := fakeServer(t, http.StatusOK, map[string]string{
+		"/select/logsql/field_values": `{"values":[` + strings.Join(values, ",") + `]}`,
+	})
+
+	out, err := searchTool(t, c).Run(t.Context(), json.RawMessage(`{"hosts":["srv-999"]}`))
+
+	if err != nil || strings.Contains(out, "no host srv-999") || !strings.Contains(out, "host srv-999 is not among the first 200 known hosts") {
+		t.Errorf("Run() = %.200s, %v; want a note that the list is incomplete", out, err)
 	}
 }
 

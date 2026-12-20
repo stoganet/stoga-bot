@@ -236,7 +236,12 @@ func (c *Client) unknownNames(ctx context.Context, q query) (string, error) {
 				unknown = append(unknown, v)
 			}
 		}
-		if len(unknown) > 0 {
+		switch {
+		case len(unknown) == 0:
+		case len(known) >= maxNames:
+			notes = append(notes, fmt.Sprintf("%s %s is not among the first %d known %s in this window: %s",
+				f.field, strings.Join(unknown, ", "), maxNames, f.plural, strings.Join(known, ", ")))
+		default:
 			notes = append(notes, fmt.Sprintf("no %s %s in this window; known %s: %s",
 				f.field, strings.Join(unknown, ", "), f.plural, strings.Join(known, ", ")))
 		}
