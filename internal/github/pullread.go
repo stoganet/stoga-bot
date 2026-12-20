@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	gh "github.com/google/go-github/v93/github"
+
+	"github.com/stoganet/stoga-bot/internal/agent"
 )
 
 const (
@@ -139,7 +141,7 @@ func (c *Client) listPullRequests(ctx context.Context, input json.RawMessage) (s
 		}
 		out.PullRequests = append(out.PullRequests, s)
 	}
-	return encodeOutput(out)
+	return agent.EncodeOutput(out)
 }
 
 func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (string, error) {
@@ -261,7 +263,7 @@ func (c *Client) getPullRequest(ctx context.Context, input json.RawMessage) (str
 		}
 		out.Files = append(out.Files, cf)
 	}
-	return encodeOutput(out)
+	return agent.EncodeOutput(out)
 }
 
 // trusted reports whether text by u, with the given relationship to the repository, may reach the model.

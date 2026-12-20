@@ -27,11 +27,18 @@ type Config struct {
 	GitHubTrustedBots  []string    `env:"GITHUB_TRUSTED_BOTS"`
 	GitHubReadRooms    []id.RoomID `env:"GITHUB_READ_ROOMS"`
 	GitHubWriteRooms   []id.RoomID `env:"GITHUB_WRITE_ROOMS"`
+	LogsURL            string      `env:"LOGS_URL"`
+	LogsUser           string      `env:"LOGS_USER"`
+	LogsPassword       string      `env:"LOGS_PASSWORD"`
+	LogsRooms          []id.RoomID `env:"LOGS_ROOMS"`
 	DataDir            string      `env:"DATA_DIR" envDefault:"/data"`
 }
 
 // GitHub reports whether the GitHub tools are configured. Load makes sure they are configured fully or not at all.
 func (c Config) GitHub() bool { return c.GitHubAppID != 0 }
+
+// Logs reports whether the log tools are configured. Load makes sure they are configured fully or not at all.
+func (c Config) Logs() bool { return c.LogsURL != "" }
 
 // AppID is a GitHub App ID. Its parse error never quotes the value, which could be a key pasted into the wrong
 // variable.
@@ -53,14 +60,17 @@ var (
 	roomID = regexp.MustCompile(`^![A-Za-z0-9._~:-]+$`)
 )
 
-var gitHubVars = []string{"GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_OWNER"}
+var (
+	gitHubVars = []string{"GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_OWNER"}
+	logsVars   = []string{"LOGS_URL", "LOGS_USER", "LOGS_PASSWORD"}
+)
 
 func Load(environ map[string]string) (Config, error) {
 	cfg, err := env.ParseAsWithOptions[Config](env.Options{Environment: environ})
 	if err != nil {
 		return Config{}, fmt.Errorf("parse environment: %w", err)
 	}
-	if !validHomeserverURL(cfg.HomeserverURL) {
+	if !validURL(cfg.HomeserverURL) {
 		return Config{}, errors.New("MATRIX_HOMESERVER_URL must be an http or https URL without credentials")
 	}
 	// The library's errors quote the value, so they are not wrapped.
@@ -71,6 +81,9 @@ func Load(environ map[string]string) (Config, error) {
 		return Config{}, errors.New("MATRIX_ADMIN_USER_ID is not a valid Matrix user ID")
 	}
 	if err := checkGitHub(environ, cfg); err != nil {
+		return Config{}, err
+	}
+	if err := checkLogs(environ, cfg); err != nil {
 		return Config{}, err
 	}
 	if cfg.AdminUserID == cfg.UserID {
@@ -85,14 +98,7 @@ func Load(environ map[string]string) (Config, error) {
 
 // checkGitHub refuses a half-configured GitHub App, which would otherwise start the bot without its code tools.
 func checkGitHub(environ map[string]string, cfg Config) error {
-	var set, missing []string
-	for _, v := range gitHubVars {
-		if environ[v] != "" {
-			set = append(set, v)
-		} else {
-			missing = append(missing, v)
-		}
-	}
+	set, missing := setAndMissing(environ, gitHubVars)
 	if len(set) == 0 {
 		for _, v := range []string{"GITHUB_TRUSTED_BOTS", "GITHUB_READ_ROOMS", "GITHUB_WRITE_ROOMS"} {
 			if environ[v] != "" {
@@ -126,6 +132,38 @@ func checkGitHub(environ map[string]string, cfg Config) error {
 	return nil
 }
 
+// checkLogs refuses a half-configured log server, which would otherwise start the bot without its log tools.
+func checkLogs(environ map[string]string, cfg Config) error {
+	set, missing := setAndMissing(environ, logsVars)
+	if len(set) == 0 {
+		if environ["LOGS_ROOMS"] != "" {
+			return errors.New("LOGS_ROOMS needs LOGS_URL, LOGS_USER and LOGS_PASSWORD")
+		}
+		return nil
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the log server is configured only in part; also set %s", strings.Join(missing, " and "))
+	}
+	if !validURL(cfg.LogsURL) {
+		return errors.New("LOGS_URL must be an http or https URL without credentials, query or fragment")
+	}
+	if !validRooms(cfg.LogsRooms) {
+		return errors.New("LOGS_ROOMS must be a comma-separated list of different room IDs such as !ops:example.org")
+	}
+	return nil
+}
+
+func setAndMissing(environ map[string]string, vars []string) (set, missing []string) {
+	for _, v := range vars {
+		if environ[v] != "" {
+			set = append(set, v)
+		} else {
+			missing = append(missing, v)
+		}
+	}
+	return set, missing
+}
+
 func validRooms(rooms []id.RoomID) bool {
 	seen := make(map[id.RoomID]bool, len(rooms))
 	for _, r := range rooms {
@@ -137,9 +175,10 @@ func validRooms(rooms []id.RoomID) bool {
 	return true
 }
 
-func validHomeserverURL(raw string) bool {
+func validURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	if p := u.Port(); p != "" {
