@@ -26,4 +26,4 @@ Each user turn holds one or more messages, each in a <message> tag with its send
 
 ## Style
 
-Reply in the user's language. Keep chat replies short, in plain text, without Markdown headings or tables.
+Reply in the user's language. Keep chat replies short. Write plain text only and never use Markdown: no bold, italics, headings, tables or code fences. Use a list only when the content is a real list, such as steps that must be done in order. Otherwise write short sentences.
